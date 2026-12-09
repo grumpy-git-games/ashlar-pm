@@ -1,13 +1,19 @@
 import type {
   AuthResponse,
   Board,
+  BoardIntakeToken,
   BoardStateResponse,
+  BurndownResponse,
+  CreateIntakeTokenResponse,
+  DemoResetResponse,
   FeedbackEntry,
   FeedbackStatus,
   Item,
   ItemType,
   Priority,
   Severity,
+  Sprint,
+  SprintStatus,
 } from './types';
 
 export class ApiError extends Error {
@@ -117,12 +123,16 @@ export const api = {
     boardId: string,
     payload: {
       column_id?: string;
+      sprint_id?: string | null;
       item_type: ItemType;
       title: string;
       description?: string;
       priority: Priority;
       severity?: Severity | null;
       build_version?: string;
+      story_points?: number | null;
+      deal_value_cents?: number | null;
+      deal_contact?: string | null;
     }
   ): Promise<Item> {
     return request<Item>(`/api/v1/boards/${boardId}/items`, {
@@ -133,12 +143,16 @@ export const api = {
   updateItem(
     itemId: string,
     payload: {
+      sprint_id?: string | null;
       item_type?: ItemType;
       title?: string;
       description?: string | null;
       priority?: Priority;
       severity?: Severity | null;
       build_version?: string | null;
+      story_points?: number | null;
+      deal_value_cents?: number | null;
+      deal_contact?: string | null;
     }
   ): Promise<Item> {
     return request<Item>(`/api/v1/items/${itemId}`, {
@@ -212,5 +226,69 @@ export const api = {
         method: 'POST',
       }
     );
+  },
+
+  listSprints(boardId: string): Promise<Sprint[]> {
+    return request<Sprint[]>(`/api/v1/boards/${boardId}/sprints`);
+  },
+  createSprint(
+    boardId: string,
+    payload: {
+      name: string;
+      goal?: string;
+      status?: SprintStatus;
+      start_date: string;
+      end_date: string;
+    }
+  ): Promise<Sprint> {
+    return request<Sprint>(`/api/v1/boards/${boardId}/sprints`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+  updateSprint(
+    sprintId: string,
+    payload: {
+      name?: string;
+      goal?: string | null;
+      status?: SprintStatus;
+      start_date?: string;
+      end_date?: string;
+    }
+  ): Promise<Sprint> {
+    return request<Sprint>(`/api/v1/sprints/${sprintId}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    });
+  },
+  getSprintBurndown(sprintId: string): Promise<BurndownResponse> {
+    return request<BurndownResponse>(`/api/v1/sprints/${sprintId}/burndown`);
+  },
+
+  listIntakeTokens(boardId: string): Promise<BoardIntakeToken[]> {
+    return request<BoardIntakeToken[]>(`/api/v1/boards/${boardId}/intake-tokens`);
+  },
+  createIntakeToken(
+    boardId: string,
+    label: string
+  ): Promise<CreateIntakeTokenResponse> {
+    return request<CreateIntakeTokenResponse>(
+      `/api/v1/boards/${boardId}/intake-tokens`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ label }),
+      }
+    );
+  },
+  revokeIntakeToken(tokenId: string): Promise<void> {
+    return request<void>(`/api/v1/intake-tokens/${tokenId}`, {
+      method: 'DELETE',
+    });
+  },
+
+  resetDemoData(): Promise<DemoResetResponse> {
+    return request<DemoResetResponse>('/api/v1/demo/reset', {
+      method: 'POST',
+    });
   },
 };

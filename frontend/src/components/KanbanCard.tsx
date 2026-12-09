@@ -1,6 +1,13 @@
 import { useSortable } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
-import { Briefcase, Bug, CheckSquare, MessageSquare } from 'lucide-react';
+import {
+  Briefcase,
+  Bug,
+  CheckSquare,
+  DollarSign,
+  Mail,
+  MessageSquare,
+} from 'lucide-react';
 import type { Item, ItemType, Priority } from '../types';
 
 interface KanbanCardProps {
@@ -41,6 +48,15 @@ const PRIORITY_BADGE: Record<Priority, string> = {
   critical: 'bg-red-100 text-red-800 dark:bg-red-950/70 dark:text-red-300',
 };
 
+function formatDealValue(cents: number): string {
+  const dollars = cents / 100;
+  return new Intl.NumberFormat('en-US', {
+    style: 'currency',
+    currency: 'USD',
+    maximumFractionDigits: dollars % 1 === 0 ? 0 : 2,
+  }).format(dollars);
+}
+
 export function KanbanCard({ item, onClick, isOverlay }: KanbanCardProps) {
   const {
     attributes,
@@ -64,6 +80,15 @@ export function KanbanCard({ item, onClick, isOverlay }: KanbanCardProps) {
 
   const typeInfo = TYPE_META[item.item_type];
   const TypeIcon = typeInfo.icon;
+
+  const hasDealInfo =
+    item.item_type === 'deal' &&
+    (item.deal_value_cents !== null || Boolean(item.deal_contact));
+  const hasFooterMeta =
+    Boolean(item.severity) ||
+    Boolean(item.build_version) ||
+    (item.item_type !== 'deal' && item.story_points !== null) ||
+    item.feedback_count > 0;
 
   return (
     <div
@@ -101,8 +126,30 @@ export function KanbanCard({ item, onClick, isOverlay }: KanbanCardProps) {
         </p>
       )}
 
-      {(item.severity || item.build_version || item.feedback_count > 0) && (
+      {hasDealInfo && (
+        <div className="mt-2 space-y-1 rounded-md border border-emerald-200/70 dark:border-emerald-800/50 bg-emerald-50/60 dark:bg-emerald-950/30 px-2.5 py-1.5">
+          {item.deal_value_cents !== null && (
+            <div className="flex items-center gap-1 text-xs font-semibold font-mono text-emerald-800 dark:text-emerald-300">
+              <DollarSign className="h-3.5 w-3.5 shrink-0" />
+              <span>{formatDealValue(item.deal_value_cents).replace(/^\$/, '')}</span>
+            </div>
+          )}
+          {item.deal_contact && (
+            <div className="flex items-center gap-1.5 text-[11px] text-slate-600 dark:text-slate-300 truncate">
+              <Mail className="h-3 w-3 shrink-0 text-slate-400" />
+              <span className="truncate">{item.deal_contact}</span>
+            </div>
+          )}
+        </div>
+      )}
+
+      {hasFooterMeta && (
         <div className="mt-2 flex flex-wrap items-center gap-1.5 pt-2 border-t border-slate-100 dark:border-slate-700/60">
+          {item.item_type !== 'deal' && item.story_points !== null && (
+            <span className="rounded bg-[#C59B27]/15 dark:bg-[#D4AF37]/20 px-1.5 py-0.5 text-[10px] font-mono font-semibold text-[#8c6b12] dark:text-[#D4AF37]">
+              {item.story_points} {item.story_points === 1 ? 'pt' : 'pts'}
+            </span>
+          )}
           {item.severity && (
             <span className="rounded bg-slate-100 dark:bg-[#1E242B] px-1.5 py-0.5 text-[10px] font-medium text-slate-600 dark:text-slate-300 capitalize">
               {item.severity}
@@ -110,7 +157,9 @@ export function KanbanCard({ item, onClick, isOverlay }: KanbanCardProps) {
           )}
           {item.build_version && (
             <span className="rounded bg-slate-100 dark:bg-[#1E242B] px-1.5 py-0.5 text-[10px] font-mono text-slate-600 dark:text-slate-300">
-              v{item.build_version}
+              {item.build_version.startsWith('v')
+                ? item.build_version
+                : `v${item.build_version}`}
             </span>
           )}
           {item.feedback_count > 0 && (

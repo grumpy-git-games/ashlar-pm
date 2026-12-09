@@ -1,16 +1,33 @@
 import { useMemo } from 'react';
-import { Activity } from 'lucide-react';
-import type { BoardStateResponse } from '../types';
+import { Activity, Calendar, Settings, TrendingDown } from 'lucide-react';
+import type { BoardStateResponse, BurndownResponse, Sprint } from '../types';
+import { BurndownChart } from './BurndownChart';
 
 interface BoardHeaderProps {
   boardState: BoardStateResponse;
+  sprints: Sprint[];
+  selectedSprintId: string;
+  burndown: BurndownResponse | null;
+  showBurndown: boolean;
   toggling: boolean;
+  onSelectSprint: (sprintId: string) => void;
+  onToggleBurndown: () => void;
+  onOpenSprintManager: () => void;
+  onOpenSettings: () => void;
   onToggleGamification: (enabled: boolean) => Promise<void>;
 }
 
 export function BoardHeader({
   boardState,
+  sprints,
+  selectedSprintId,
+  burndown,
+  showBurndown,
   toggling,
+  onSelectSprint,
+  onToggleBurndown,
+  onOpenSprintManager,
+  onOpenSettings,
   onToggleGamification,
 }: BoardHeaderProps) {
   const { board, columns, items, untriaged_feedback_count, total_feedback_count } =
@@ -21,8 +38,11 @@ export function BoardHeader({
       const doneColIds = new Set(
         columns.filter((c) => c.is_done_column).map((c) => c.id)
       );
-      const total = items.length;
-      const done = items.filter((i) => doneColIds.has(i.column_id)).length;
+      const scopedItems = selectedSprintId
+        ? items.filter((i) => i.sprint_id === selectedSprintId)
+        : items;
+      const total = scopedItems.length;
+      const done = scopedItems.filter((i) => doneColIds.has(i.column_id)).length;
       const mPct = total === 0 ? 0 : Math.round((done / total) * 100);
 
       const triaged = Math.max(0, total_feedback_count - untriaged_feedback_count);
@@ -38,7 +58,20 @@ export function BoardHeader({
         triagedCount: triaged,
         triagePct: tPct,
       };
-    }, [columns, items, untriaged_feedback_count, total_feedback_count]);
+    }, [
+      columns,
+      items,
+      selectedSprintId,
+      untriaged_feedback_count,
+      total_feedback_count,
+    ]);
+
+  const activeOrSelectedSprint = useMemo(() => {
+    if (selectedSprintId) {
+      return sprints.find((s) => s.id === selectedSprintId) ?? null;
+    }
+    return sprints.find((s) => s.status === 'active') ?? sprints[0] ?? null;
+  }, [sprints, selectedSprintId]);
 
   return (
     <div className="border-b border-slate-200/80 dark:border-slate-700/70 bg-white/70 dark:bg-[#232A33]/70">
@@ -55,30 +88,84 @@ export function BoardHeader({
             )}
           </div>
 
-          <label className="inline-flex items-center gap-2.5 cursor-pointer select-none">
-            <span className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-600 dark:text-slate-300">
-              <Activity className="h-3.5 w-3.5 text-[#C59B27] dark:text-[#D4AF37]" />
-              Health &amp; Progress
-            </span>
+          <div className="flex flex-wrap items-center gap-2">
+            {/* Sprint Selector */}
+            <div className="flex items-center gap-1.5">
+              <select
+                aria-label="Filter by sprint"
+                value={selectedSprintId}
+                onChange={(e) => onSelectSprint(e.target.value)}
+                className="rounded-lg border border-slate-200 dark:border-slate-600 bg-[#F8F9FA] dark:bg-[#1E242B] px-2.5 py-1 text-xs font-medium text-slate-800 dark:text-slate-100 focus:border-[#C59B27] focus:outline-none"
+              >
+                <option value="">All Items</option>
+                {sprints.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.name} ({s.status})
+                  </option>
+                ))}
+              </select>
+
+              <button
+                type="button"
+                onClick={onOpenSprintManager}
+                className="inline-flex items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-600 bg-[#F8F9FA] dark:bg-[#1E242B] hover:border-[#C59B27]/70 px-2.5 py-1 text-xs font-medium text-slate-700 dark:text-slate-200 transition-colors"
+              >
+                <Calendar className="h-3.5 w-3.5 text-[#C59B27] dark:text-[#D4AF37]" />
+                <span>Sprints</span>
+              </button>
+
+              {activeOrSelectedSprint && (
+                <button
+                  type="button"
+                  onClick={onToggleBurndown}
+                  className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors ${
+                    showBurndown
+                      ? 'border-[#C59B27] bg-[#C59B27]/15 dark:bg-[#D4AF37]/20 text-[#8c6b12] dark:text-[#D4AF37]'
+                      : 'border-slate-200 dark:border-slate-600 bg-[#F8F9FA] dark:bg-[#1E242B] text-slate-700 dark:text-slate-200 hover:border-[#C59B27]/70'
+                  }`}
+                >
+                  <TrendingDown className="h-3.5 w-3.5" />
+                  <span>Burndown</span>
+                </button>
+              )}
+            </div>
+
             <button
               type="button"
-              role="switch"
-              aria-checked={board.gamification_enabled}
-              disabled={toggling}
-              onClick={() => void onToggleGamification(!board.gamification_enabled)}
-              className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors focus:outline-none focus:ring-2 focus:ring-[#C59B27]/60 disabled:opacity-60 ${
-                board.gamification_enabled
-                  ? 'bg-[#C59B27] dark:bg-[#D4AF37]'
-                  : 'bg-slate-300 dark:bg-slate-600'
-              }`}
+              onClick={onOpenSettings}
+              title="Board settings & Intake Tokens"
+              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-600 bg-[#F8F9FA] dark:bg-[#1E242B] hover:border-[#C59B27]/70 px-2.5 py-1 text-xs font-medium text-slate-700 dark:text-slate-200 transition-colors"
             >
-              <span
-                className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white dark:bg-[#1E242B] shadow-sm transition-transform ${
-                  board.gamification_enabled ? 'translate-x-4' : 'translate-x-1'
-                }`}
-              />
+              <Settings className="h-3.5 w-3.5 text-slate-500 dark:text-slate-400" />
+              <span className="hidden sm:inline">Settings</span>
             </button>
-          </label>
+
+            <label className="inline-flex items-center gap-2 cursor-pointer select-none pl-1">
+              <span className="inline-flex items-center gap-1 text-xs font-medium text-slate-600 dark:text-slate-300">
+                <Activity className="h-3.5 w-3.5 text-[#C59B27] dark:text-[#D4AF37]" />
+                <span className="hidden lg:inline">Health</span>
+              </span>
+              <button
+                type="button"
+                role="switch"
+                aria-label="Toggle Health & Progress bar"
+                aria-checked={board.gamification_enabled}
+                disabled={toggling}
+                onClick={() => void onToggleGamification(!board.gamification_enabled)}
+                className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors focus:outline-none focus:ring-2 focus:ring-[#C59B27]/60 disabled:opacity-60 ${
+                  board.gamification_enabled
+                    ? 'bg-[#C59B27] dark:bg-[#D4AF37]'
+                    : 'bg-slate-300 dark:bg-slate-600'
+                }`}
+              >
+                <span
+                  className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white dark:bg-[#1E242B] shadow-sm transition-transform ${
+                    board.gamification_enabled ? 'translate-x-4' : 'translate-x-1'
+                  }`}
+                />
+              </button>
+            </label>
+          </div>
         </div>
 
         {board.gamification_enabled && (
@@ -120,6 +207,8 @@ export function BoardHeader({
             </div>
           </div>
         )}
+
+        {showBurndown && burndown && <BurndownChart burndown={burndown} />}
       </div>
     </div>
   );
