@@ -18,10 +18,10 @@ async fn setup_app() -> (Router, sqlx::PgPool) {
         .expect("connect to test postgres");
     run_migrations(&pool).await.expect("run migrations");
 
-    let app = build_router(AppState {
-        db: pool.clone(),
-        session_secret: "test-session-secret-with-more-than-32-bytes-entropy".to_string(),
-    });
+    let app = build_router(AppState::new(
+        pool.clone(),
+        "test-session-secret-with-more-than-32-bytes-entropy".to_string(),
+    ));
     (app, pool)
 }
 

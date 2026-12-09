@@ -2,13 +2,14 @@ pub mod auth;
 pub mod config;
 pub mod error;
 pub mod models;
+pub mod rate_limit;
 pub mod routes;
 
 use std::path::{Path, PathBuf};
 
 use axum::{
     http::StatusCode,
-    routing::{get, patch, post},
+    routing::{delete, get, patch, post},
     Json, Router,
 };
 use serde_json::json;
@@ -18,12 +19,28 @@ use tower_http::{
     trace::TraceLayer,
 };
 
-use crate::config::AppConfig;
+use crate::{config::AppConfig, rate_limit::IntakeRateLimiter};
 
 #[derive(Clone)]
 pub struct AppState {
     pub db: PgPool,
     pub session_secret: String,
+    pub intake_rate_limiter: IntakeRateLimiter,
+}
+
+impl AppState {
+    pub fn new(db: PgPool, session_secret: String) -> Self {
+        Self {
+            db,
+            session_secret,
+            intake_rate_limiter: IntakeRateLimiter::default(),
+        }
+    }
+
+    pub fn with_intake_rate_limiter(mut self, limiter: IntakeRateLimiter) -> Self {
+        self.intake_rate_limiter = limiter;
+        self
+    }
 }
 
 pub async fn connect_db(database_url: &str) -> Result<PgPool, sqlx::Error> {
@@ -86,6 +103,15 @@ pub fn build_router_with_static(state: AppState, static_dir: Option<&Path>) -> R
             "/sprints/{id}/burndown",
             get(routes::sprints::get_sprint_burndown),
         )
+        .route(
+            "/boards/{id}/intake-tokens",
+            get(routes::intake::list_intake_tokens).post(routes::intake::create_intake_token),
+        )
+        .route(
+            "/intake-tokens/{id}",
+            delete(routes::intake::revoke_intake_token),
+        )
+        .route("/intake", post(routes::intake::external_intake))
         .fallback(api_not_found);
 
     let mut router = Router::new().nest("/api/v1", api_router);
@@ -103,10 +129,7 @@ pub async fn create_app(config: &AppConfig) -> Result<Router, Box<dyn std::error
     let db = connect_db(&config.database_url).await?;
     run_migrations(&db).await?;
 
-    let state = AppState {
-        db,
-        session_secret: config.session_secret.clone(),
-    };
+    let state = AppState::new(db, config.session_secret.clone());
 
     let static_path = config.static_dir.as_deref().map(Path::new);
     if let Some(path) = static_path {
