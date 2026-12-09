@@ -77,6 +77,15 @@ pub fn build_router_with_static(state: AppState, static_dir: Option<&Path>) -> R
             "/feedback/{id}/dismiss",
             post(routes::feedback::dismiss_feedback),
         )
+        .route(
+            "/boards/{id}/sprints",
+            get(routes::sprints::list_sprints).post(routes::sprints::create_sprint),
+        )
+        .route("/sprints/{id}", patch(routes::sprints::update_sprint))
+        .route(
+            "/sprints/{id}/burndown",
+            get(routes::sprints::get_sprint_burndown),
+        )
         .fallback(api_not_found);
 
     let mut router = Router::new().nest("/api/v1", api_router);

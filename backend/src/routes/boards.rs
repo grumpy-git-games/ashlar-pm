@@ -206,9 +206,10 @@ pub async fn get_board_state(
     let items = sqlx::query_as::<_, Item>(
         r#"
         SELECT
-            id, organization_id, board_id, column_id, item_type, title,
-            description, priority, severity, build_version, position,
-            feedback_count, created_by, created_at, updated_at
+            id, organization_id, board_id, column_id, sprint_id, item_type, title,
+            description, priority, severity, build_version, story_points,
+            deal_value_cents, deal_contact, position, feedback_count,
+            created_by, completed_at, created_at, updated_at
         FROM items
         WHERE board_id = $1 AND organization_id = $2
         ORDER BY column_id ASC, position ASC
