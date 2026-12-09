@@ -1,0 +1,33 @@
+cat <<'EOF' > .gitignore
+# Secrets & local environment files
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Rust / Cargo (monorepo /backend or root)
+target/
+**/*.rs.bk
+Cargo.lock.bak
+
+# Node / Frontend (/frontend)
+node_modules/
+dist/
+build/
+.vite/
+*.tsbuildinfo
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# Editor & OS clutter
+.DS_Store
+Thumbs.db
+.vscode/*
+!.vscode/extensions.json
+!.vscode/settings.json
+.idea/
+*.swp
+EOF
