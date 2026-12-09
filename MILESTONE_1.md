@@ -20,6 +20,6 @@ Execute these slices sequentially on branch `feat/milestone-1`. Verify tests and
   - Implement `feedback_entries` endpoints (`create`, `list`, `promote`, `link`, `dismiss`) with transactional `feedback_count` updates and integration tests.
   - Build Triage Queue drawer/view in frontend allowing one-click promotion to Bug/Task or search-and-link collation onto an existing card, displaying report count badges (`×12 reports`) on cards.
 
-- [ ] **Slice 5: Toggleable Minimal Gamification & Single-Binary Build**
+- [x] **Slice 5: Toggleable Minimal Gamification & Single-Binary Build**
   - Wire board-level `gamification_enabled` toggle; when enabled, render a calm "Triage & Milestone Health" progress bar in the board header.
   - Configure multi-stage `Dockerfile` building `/frontend` and embedding/serving static assets from the `ashlar-pm` Rust binary. Verify full `docker compose up --build` end-to-end.

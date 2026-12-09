@@ -65,6 +65,7 @@ export interface BoardStateResponse {
   columns: Column[];
   items: Item[];
   untriaged_feedback_count: number;
+  total_feedback_count: number;
 }
 
 export interface FeedbackEntry {

@@ -4,12 +4,19 @@ pub mod error;
 pub mod models;
 pub mod routes;
 
+use std::path::{Path, PathBuf};
+
 use axum::{
+    http::StatusCode,
     routing::{get, patch, post},
-    Router,
+    Json, Router,
 };
+use serde_json::json;
 use sqlx::{postgres::PgPoolOptions, PgPool};
-use tower_http::trace::TraceLayer;
+use tower_http::{
+    services::{ServeDir, ServeFile},
+    trace::TraceLayer,
+};
 
 use crate::config::AppConfig;
 
@@ -30,46 +37,57 @@ pub async fn run_migrations(pool: &PgPool) -> Result<(), sqlx::migrate::MigrateE
     sqlx::migrate!("./migrations").run(pool).await
 }
 
+async fn api_not_found() -> (StatusCode, Json<serde_json::Value>) {
+    (
+        StatusCode::NOT_FOUND,
+        Json(json!({ "error": "endpoint not found" })),
+    )
+}
+
 pub fn build_router(state: AppState) -> Router {
-    Router::new()
-        .route("/api/v1/health", get(routes::health::health_check))
-        .route("/api/v1/auth/register", post(routes::auth::register))
-        .route("/api/v1/auth/login", post(routes::auth::login))
-        .route("/api/v1/auth/logout", post(routes::auth::logout))
-        .route("/api/v1/auth/me", get(routes::auth::me))
+    build_router_with_static(state, None)
+}
+
+pub fn build_router_with_static(state: AppState, static_dir: Option<&Path>) -> Router {
+    let api_router = Router::new()
+        .route("/health", get(routes::health::health_check))
+        .route("/auth/register", post(routes::auth::register))
+        .route("/auth/login", post(routes::auth::login))
+        .route("/auth/logout", post(routes::auth::logout))
+        .route("/auth/me", get(routes::auth::me))
         .route(
-            "/api/v1/boards",
+            "/boards",
             get(routes::boards::list_boards).post(routes::boards::create_board),
         )
-        .route("/api/v1/boards/{id}", patch(routes::boards::update_board))
+        .route("/boards/{id}", patch(routes::boards::update_board))
+        .route("/boards/{id}/state", get(routes::boards::get_board_state))
+        .route("/boards/{id}/items", post(routes::items::create_item))
+        .route("/items/{id}", patch(routes::items::update_item))
+        .route("/items/{id}/move", post(routes::items::move_item))
         .route(
-            "/api/v1/boards/{id}/state",
-            get(routes::boards::get_board_state),
-        )
-        .route(
-            "/api/v1/boards/{id}/items",
-            post(routes::items::create_item),
-        )
-        .route("/api/v1/items/{id}", patch(routes::items::update_item))
-        .route("/api/v1/items/{id}/move", post(routes::items::move_item))
-        .route(
-            "/api/v1/boards/{id}/feedback",
+            "/boards/{id}/feedback",
             get(routes::feedback::list_feedback).post(routes::feedback::create_feedback),
         )
         .route(
-            "/api/v1/feedback/{id}/promote",
+            "/feedback/{id}/promote",
             post(routes::feedback::promote_feedback),
         )
+        .route("/feedback/{id}/link", post(routes::feedback::link_feedback))
         .route(
-            "/api/v1/feedback/{id}/link",
-            post(routes::feedback::link_feedback),
-        )
-        .route(
-            "/api/v1/feedback/{id}/dismiss",
+            "/feedback/{id}/dismiss",
             post(routes::feedback::dismiss_feedback),
         )
-        .layer(TraceLayer::new_for_http())
-        .with_state(state)
+        .fallback(api_not_found);
+
+    let mut router = Router::new().nest("/api/v1", api_router);
+
+    if let Some(dir) = static_dir {
+        let index_path: PathBuf = dir.join("index.html");
+        let serve_dir = ServeDir::new(dir).fallback(ServeFile::new(index_path));
+        router = router.fallback_service(serve_dir);
+    }
+
+    router.layer(TraceLayer::new_for_http()).with_state(state)
 }
 
 pub async fn create_app(config: &AppConfig) -> Result<Router, Box<dyn std::error::Error>> {
@@ -81,5 +99,14 @@ pub async fn create_app(config: &AppConfig) -> Result<Router, Box<dyn std::error
         session_secret: config.session_secret.clone(),
     };
 
-    Ok(build_router(state))
+    let static_path = config.static_dir.as_deref().map(Path::new);
+    if let Some(path) = static_path {
+        if path.exists() {
+            tracing::info!(dir = %path.display(), "serving frontend static assets");
+        } else {
+            tracing::warn!(dir = %path.display(), "STATIC_DIR does not exist; static assets unavailable");
+        }
+    }
+
+    Ok(build_router_with_static(state, static_path))
 }

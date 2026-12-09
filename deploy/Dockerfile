@@ -7,7 +7,7 @@ COPY frontend/ ./
 RUN npm run typecheck && npm run build
 
 # Stage 2: Compile Rust backend binary
-FROM rust:1.85-bookworm AS backend-builder
+FROM rust:bookworm AS backend-builder
 WORKDIR /app/backend
 COPY backend/Cargo.toml backend/Cargo.lock* ./
 COPY backend/migrations ./migrations
@@ -29,5 +29,8 @@ ENV APP_PORT=8080
 ENV STATIC_DIR=/app/static
 
 EXPOSE 8080
+
+HEALTHCHECK --interval=10s --timeout=3s --start-period=5s --retries=5 \
+    CMD curl -fsS http://127.0.0.1:8080/api/v1/health || exit 1
 
 CMD ["/usr/local/bin/ashlar-pm"]

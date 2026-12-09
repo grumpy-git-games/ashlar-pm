@@ -33,6 +33,7 @@ pub struct BoardStateResponse {
     pub columns: Vec<Column>,
     pub items: Vec<Item>,
     pub untriaged_feedback_count: i64,
+    pub total_feedback_count: i64,
 }
 
 pub async fn list_boards(
@@ -230,10 +231,23 @@ pub async fn get_board_state(
     .fetch_one(&state.db)
     .await?;
 
+    let total_feedback_count: i64 = sqlx::query_scalar(
+        r#"
+        SELECT COUNT(*)
+        FROM feedback_entries
+        WHERE board_id = $1 AND organization_id = $2
+        "#,
+    )
+    .bind(board_id)
+    .bind(auth.organization_id)
+    .fetch_one(&state.db)
+    .await?;
+
     Ok(Json(BoardStateResponse {
         board,
         columns,
         items,
         untriaged_feedback_count,
+        total_feedback_count,
     }))
 }

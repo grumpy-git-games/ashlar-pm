@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { api, ApiError } from './api';
 import { AuthScreen } from './components/AuthScreen';
+import { BoardHeader } from './components/BoardHeader';
 import { BoardView } from './components/BoardView';
 import { ItemModal, type ItemFormValues } from './components/ItemModal';
 import { TopBar } from './components/TopBar';
@@ -59,6 +60,7 @@ export default function App() {
   );
   const [editingItem, setEditingItem] = useState<Item | null>(null);
   const [triageOpen, setTriageOpen] = useState(false);
+  const [togglingGamification, setTogglingGamification] = useState(false);
 
   const loadBoardState = useCallback(async (boardId: string) => {
     const state = await api.getBoardState(boardId);
@@ -159,6 +161,29 @@ export default function App() {
     await loadWorkspace(created.id);
   }
 
+  async function handleToggleGamification(enabled: boolean) {
+    if (!activeBoardId || !boardState) return;
+    setTogglingGamification(true);
+    setError(null);
+    try {
+      const updated = await api.updateBoard(activeBoardId, {
+        gamification_enabled: enabled,
+      });
+      setBoardState((prev) => (prev ? { ...prev, board: updated } : prev));
+      setBoards((prev) =>
+        prev.map((b) => (b.id === updated.id ? updated : b))
+      );
+    } catch (err) {
+      setError(
+        err instanceof ApiError
+          ? err.message
+          : 'Failed to update board setting'
+      );
+    } finally {
+      setTogglingGamification(false);
+    }
+  }
+
   async function handleMoveItem(
     itemId: string,
     targetColumnId: string,
@@ -247,20 +272,27 @@ export default function App() {
       )}
 
       {boardState ? (
-        <BoardView
-          boardState={boardState}
-          onMoveItem={handleMoveItem}
-          onAddCard={(columnId) => {
-            setEditingItem(null);
-            setModalColumnId(columnId);
-            setItemModalOpen(true);
-          }}
-          onEditCard={(item) => {
-            setEditingItem(item);
-            setModalColumnId(item.column_id);
-            setItemModalOpen(true);
-          }}
-        />
+        <>
+          <BoardHeader
+            boardState={boardState}
+            toggling={togglingGamification}
+            onToggleGamification={handleToggleGamification}
+          />
+          <BoardView
+            boardState={boardState}
+            onMoveItem={handleMoveItem}
+            onAddCard={(columnId) => {
+              setEditingItem(null);
+              setModalColumnId(columnId);
+              setItemModalOpen(true);
+            }}
+            onEditCard={(item) => {
+              setEditingItem(item);
+              setModalColumnId(item.column_id);
+              setItemModalOpen(true);
+            }}
+          />
+        </>
       ) : (
         <div className="p-8 text-center text-sm text-slate-500 dark:text-slate-400">
           Select or create a board to get started.
