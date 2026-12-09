@@ -1,0 +1,181 @@
+use argon2::{
+    password_hash::{rand_core::OsRng, PasswordHash, PasswordHasher, PasswordVerifier, SaltString},
+    Algorithm, Argon2, Params, Version,
+};
+use axum::{
+    extract::FromRequestParts,
+    http::{
+        header::{COOKIE, SET_COOKIE},
+        request::Parts,
+        HeaderMap, HeaderValue,
+    },
+};
+use chrono::{DateTime, Duration, Utc};
+use rand::RngCore;
+use sha2::{Digest, Sha256};
+use sqlx::FromRow;
+use uuid::Uuid;
+
+use crate::{
+    error::{AppError, AppResult},
+    AppState,
+};
+
+pub const SESSION_COOKIE_NAME: &str = "ashlar_session";
+pub const SESSION_TTL_DAYS: i64 = 7;
+
+#[derive(Debug, Clone)]
+pub struct AuthUser {
+    pub user_id: Uuid,
+    pub organization_id: Uuid,
+    pub role: String,
+    pub email: String,
+    pub display_name: String,
+    pub user_created_at: DateTime<Utc>,
+    pub organization_name: String,
+    pub organization_slug: String,
+    pub organization_created_at: DateTime<Utc>,
+    pub token_hash: String,
+}
+
+#[derive(FromRow)]
+struct SessionRow {
+    user_id: Uuid,
+    organization_id: Uuid,
+    role: String,
+    email: String,
+    display_name: String,
+    user_created_at: DateTime<Utc>,
+    organization_name: String,
+    organization_slug: String,
+    organization_created_at: DateTime<Utc>,
+}
+
+pub async fn hash_password(password: String) -> AppResult<String> {
+    tokio::task::spawn_blocking(move || {
+        let salt = SaltString::generate(&mut OsRng);
+        let argon2 = Argon2::new(Algorithm::Argon2id, Version::V0x13, Params::default());
+        argon2
+            .hash_password(password.as_bytes(), &salt)
+            .map(|h| h.to_string())
+            .map_err(|e| AppError::Internal(format!("password hashing failed: {e}")))
+    })
+    .await
+    .map_err(|e| AppError::Internal(format!("password hash task failed: {e}")))?
+}
+
+pub async fn verify_password(password: String, password_hash: String) -> AppResult<bool> {
+    tokio::task::spawn_blocking(move || {
+        let parsed = PasswordHash::new(&password_hash)
+            .map_err(|e| AppError::Internal(format!("stored password hash invalid: {e}")))?;
+        let argon2 = Argon2::new(Algorithm::Argon2id, Version::V0x13, Params::default());
+        Ok(argon2.verify_password(password.as_bytes(), &parsed).is_ok())
+    })
+    .await
+    .map_err(|e| AppError::Internal(format!("password verify task failed: {e}")))?
+}
+
+pub fn generate_session_token() -> String {
+    let mut bytes = [0u8; 32];
+    rand::rngs::OsRng.fill_bytes(&mut bytes);
+    hex::encode(bytes)
+}
+
+pub fn hash_session_token(raw_token: &str, session_secret: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(session_secret.as_bytes());
+    hasher.update(b":");
+    hasher.update(raw_token.as_bytes());
+    hex::encode(hasher.finalize())
+}
+
+pub fn session_expiry() -> DateTime<Utc> {
+    Utc::now() + Duration::days(SESSION_TTL_DAYS)
+}
+
+pub fn build_session_cookie(raw_token: &str) -> AppResult<HeaderValue> {
+    let max_age = SESSION_TTL_DAYS * 24 * 60 * 60;
+    let value = format!(
+        "{SESSION_COOKIE_NAME}={raw_token}; Path=/; HttpOnly; SameSite=Lax; Max-Age={max_age}"
+    );
+    HeaderValue::from_str(&value)
+        .map_err(|e| AppError::Internal(format!("failed to build session cookie: {e}")))
+}
+
+pub fn build_clear_session_cookie() -> HeaderValue {
+    HeaderValue::from_static("ashlar_session=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0")
+}
+
+pub fn attach_cookie(headers: &mut HeaderMap, cookie: HeaderValue) {
+    headers.append(SET_COOKIE, cookie);
+}
+
+pub fn extract_session_token(headers: &HeaderMap) -> Option<String> {
+    for header_val in headers.get_all(COOKIE) {
+        let Ok(cookie_str) = header_val.to_str() else {
+            continue;
+        };
+        for pair in cookie_str.split(';') {
+            let trimmed = pair.trim();
+            if let Some((name, val)) = trimmed.split_once('=') {
+                if name.trim() == SESSION_COOKIE_NAME && !val.trim().is_empty() {
+                    return Some(val.trim().to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
+impl FromRequestParts<AppState> for AuthUser {
+    type Rejection = AppError;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &AppState,
+    ) -> Result<Self, Self::Rejection> {
+        let raw_token = extract_session_token(&parts.headers)
+            .ok_or_else(|| AppError::Unauthorized("authentication required".to_string()))?;
+
+        let token_hash = hash_session_token(&raw_token, &state.session_secret);
+
+        let row = sqlx::query_as::<_, SessionRow>(
+            r#"
+            SELECT
+                u.id AS user_id,
+                o.id AS organization_id,
+                om.role AS role,
+                u.email AS email,
+                u.display_name AS display_name,
+                u.created_at AS user_created_at,
+                o.name AS organization_name,
+                o.slug AS organization_slug,
+                o.created_at AS organization_created_at
+            FROM sessions s
+            INNER JOIN users u ON u.id = s.user_id
+            INNER JOIN organizations o ON o.id = s.active_organization_id
+            INNER JOIN organization_members om
+                ON om.organization_id = o.id AND om.user_id = u.id
+            WHERE s.token_hash = $1
+              AND s.expires_at > now()
+            "#,
+        )
+        .bind(&token_hash)
+        .fetch_optional(&state.db)
+        .await?
+        .ok_or_else(|| AppError::Unauthorized("invalid or expired session".to_string()))?;
+
+        Ok(AuthUser {
+            user_id: row.user_id,
+            organization_id: row.organization_id,
+            role: row.role,
+            email: row.email,
+            display_name: row.display_name,
+            user_created_at: row.user_created_at,
+            organization_name: row.organization_name,
+            organization_slug: row.organization_slug,
+            organization_created_at: row.organization_created_at,
+            token_hash,
+        })
+    }
+}

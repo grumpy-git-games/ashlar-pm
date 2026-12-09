@@ -7,7 +7,7 @@ Execute these slices sequentially on branch `feat/milestone-1`. Verify tests and
   - Add `.gitignore`, `.env.example`, and root `docker-compose.yml` running PostgreSQL 16 and `ashlar-pm`.
   - Configure `sqlx` migrations and health check endpoint `GET /api/v1/health`.
 
-- [ ] **Slice 2: Database Migrations & Multi-Tenant Auth**
+- [x] **Slice 2: Database Migrations & Multi-Tenant Auth**
   - Create initial SQL migrations matching `SPEC.md`.
   - Implement Argon2id registration (bootstrapping org + default board), login, logout, `me`, and auth extractor middleware enforcing `organization_id`.
   - Add integration tests verifying cross-tenant isolation (Org A cannot read/modify Org B boards or items).

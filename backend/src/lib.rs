@@ -1,8 +1,13 @@
+pub mod auth;
 pub mod config;
 pub mod error;
+pub mod models;
 pub mod routes;
 
-use axum::{routing::get, Router};
+use axum::{
+    routing::{get, patch, post},
+    Router,
+};
 use sqlx::{postgres::PgPoolOptions, PgPool};
 use tower_http::trace::TraceLayer;
 
@@ -28,6 +33,19 @@ pub async fn run_migrations(pool: &PgPool) -> Result<(), sqlx::migrate::MigrateE
 pub fn build_router(state: AppState) -> Router {
     Router::new()
         .route("/api/v1/health", get(routes::health::health_check))
+        .route("/api/v1/auth/register", post(routes::auth::register))
+        .route("/api/v1/auth/login", post(routes::auth::login))
+        .route("/api/v1/auth/logout", post(routes::auth::logout))
+        .route("/api/v1/auth/me", get(routes::auth::me))
+        .route(
+            "/api/v1/boards",
+            get(routes::boards::list_boards).post(routes::boards::create_board),
+        )
+        .route("/api/v1/boards/{id}", patch(routes::boards::update_board))
+        .route(
+            "/api/v1/boards/{id}/state",
+            get(routes::boards::get_board_state),
+        )
         .layer(TraceLayer::new_for_http())
         .with_state(state)
 }

@@ -1,0 +1,379 @@
+use axum::{
+    extract::State,
+    http::{HeaderMap, StatusCode},
+    Json,
+};
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use sqlx::FromRow;
+use uuid::Uuid;
+
+use crate::{
+    auth::{
+        attach_cookie, build_clear_session_cookie, build_session_cookie, extract_session_token,
+        generate_session_token, hash_password, hash_session_token, session_expiry, verify_password,
+        AuthUser,
+    },
+    error::{AppError, AppResult},
+    models::{OrganizationSummary, UserSummary},
+    AppState,
+};
+
+#[derive(Deserialize)]
+pub struct RegisterRequest {
+    pub email: String,
+    pub password: String,
+    pub display_name: String,
+    pub organization_name: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub struct LoginRequest {
+    pub email: String,
+    pub password: String,
+}
+
+#[derive(Serialize)]
+pub struct AuthResponse {
+    pub user: UserSummary,
+    pub organization: OrganizationSummary,
+    pub role: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub default_board_id: Option<Uuid>,
+}
+
+#[derive(FromRow)]
+struct LoginUserRow {
+    id: Uuid,
+    email: String,
+    password_hash: String,
+    display_name: String,
+    created_at: DateTime<Utc>,
+}
+
+#[derive(FromRow)]
+struct OrgMembershipRow {
+    organization_id: Uuid,
+    organization_name: String,
+    organization_slug: String,
+    organization_created_at: DateTime<Utc>,
+    role: String,
+}
+
+fn slugify(input: &str) -> String {
+    let mut slug = String::new();
+    let mut prev_dash = false;
+    for ch in input.trim().to_lowercase().chars() {
+        if ch.is_ascii_alphanumeric() {
+            slug.push(ch);
+            prev_dash = false;
+        } else if !prev_dash && !slug.is_empty() {
+            slug.push('-');
+            prev_dash = true;
+        }
+    }
+    let trimmed = slug.trim_matches('-').to_string();
+    if trimmed.is_empty() {
+        "workspace".to_string()
+    } else {
+        trimmed
+    }
+}
+
+fn is_unique_violation(err: &sqlx::Error) -> bool {
+    match err {
+        sqlx::Error::Database(db_err) => db_err.code().as_deref() == Some("23505"),
+        _ => false,
+    }
+}
+
+pub async fn register(
+    State(state): State<AppState>,
+    Json(payload): Json<RegisterRequest>,
+) -> AppResult<(StatusCode, HeaderMap, Json<AuthResponse>)> {
+    let email = payload.email.trim().to_lowercase();
+    let display_name = payload.display_name.trim().to_string();
+
+    if email.is_empty() || !email.contains('@') || !email.contains('.') {
+        return Err(AppError::BadRequest("valid email is required".to_string()));
+    }
+    if payload.password.len() < 8 {
+        return Err(AppError::BadRequest(
+            "password must be at least 8 characters".to_string(),
+        ));
+    }
+    if display_name.is_empty() {
+        return Err(AppError::BadRequest("display_name is required".to_string()));
+    }
+
+    let org_name = payload
+        .organization_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| format!("{display_name}'s Workspace"));
+
+    let password_hash = hash_password(payload.password).await?;
+
+    let mut tx = state.db.begin().await?;
+
+    let user_id = Uuid::new_v4();
+    let user = sqlx::query_as::<_, UserSummary>(
+        r#"
+        INSERT INTO users (id, email, password_hash, display_name)
+        VALUES ($1, $2, $3, $4)
+        RETURNING id, email, display_name, created_at
+        "#,
+    )
+    .bind(user_id)
+    .bind(&email)
+    .bind(&password_hash)
+    .bind(&display_name)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|err| {
+        if is_unique_violation(&err) {
+            AppError::Conflict("email is already registered".to_string())
+        } else {
+            AppError::Database(err)
+        }
+    })?;
+
+    let base_slug = slugify(&org_name);
+    let org_id = Uuid::new_v4();
+    let slug_exists: bool =
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM organizations WHERE slug = $1)")
+            .bind(&base_slug)
+            .fetch_one(&mut *tx)
+            .await?;
+    let final_slug = if slug_exists {
+        let short = &org_id.simple().to_string()[..8];
+        format!("{base_slug}-{short}")
+    } else {
+        base_slug
+    };
+
+    let org = sqlx::query_as::<_, OrganizationSummary>(
+        r#"
+        INSERT INTO organizations (id, name, slug)
+        VALUES ($1, $2, $3)
+        RETURNING id, name, slug, created_at
+        "#,
+    )
+    .bind(org_id)
+    .bind(&org_name)
+    .bind(&final_slug)
+    .fetch_one(&mut *tx)
+    .await?;
+
+    sqlx::query(
+        r#"
+        INSERT INTO organization_members (organization_id, user_id, role)
+        VALUES ($1, $2, 'owner')
+        "#,
+    )
+    .bind(org.id)
+    .bind(user.id)
+    .execute(&mut *tx)
+    .await?;
+
+    let board_id = Uuid::new_v4();
+    sqlx::query(
+        r#"
+        INSERT INTO boards (id, organization_id, name, description, gamification_enabled)
+        VALUES ($1, $2, $3, $4, false)
+        "#,
+    )
+    .bind(board_id)
+    .bind(org.id)
+    .bind("Main Board")
+    .bind("Default project board")
+    .execute(&mut *tx)
+    .await?;
+
+    let default_columns = [
+        ("Backlog", 0, false),
+        ("In Progress", 1, false),
+        ("Review", 2, false),
+        ("Done", 3, true),
+    ];
+
+    for (col_name, pos, is_done) in default_columns {
+        sqlx::query(
+            r#"
+            INSERT INTO columns (id, board_id, organization_id, name, position, is_done_column)
+            VALUES ($1, $2, $3, $4, $5, $6)
+            "#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(board_id)
+        .bind(org.id)
+        .bind(col_name)
+        .bind(pos)
+        .bind(is_done)
+        .execute(&mut *tx)
+        .await?;
+    }
+
+    let raw_token = generate_session_token();
+    let token_hash = hash_session_token(&raw_token, &state.session_secret);
+    let expires_at = session_expiry();
+
+    sqlx::query(
+        r#"
+        INSERT INTO sessions (token_hash, user_id, active_organization_id, expires_at)
+        VALUES ($1, $2, $3, $4)
+        "#,
+    )
+    .bind(&token_hash)
+    .bind(user.id)
+    .bind(org.id)
+    .bind(expires_at)
+    .execute(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
+
+    let mut headers = HeaderMap::new();
+    attach_cookie(&mut headers, build_session_cookie(&raw_token)?);
+
+    Ok((
+        StatusCode::CREATED,
+        headers,
+        Json(AuthResponse {
+            user,
+            organization: org,
+            role: "owner".to_string(),
+            default_board_id: Some(board_id),
+        }),
+    ))
+}
+
+pub async fn login(
+    State(state): State<AppState>,
+    Json(payload): Json<LoginRequest>,
+) -> AppResult<(StatusCode, HeaderMap, Json<AuthResponse>)> {
+    let email = payload.email.trim().to_lowercase();
+    if email.is_empty() || payload.password.is_empty() {
+        return Err(AppError::Unauthorized(
+            "invalid email or password".to_string(),
+        ));
+    }
+
+    let user_row = sqlx::query_as::<_, LoginUserRow>(
+        r#"
+        SELECT id, email, password_hash, display_name, created_at
+        FROM users
+        WHERE email = $1
+        "#,
+    )
+    .bind(&email)
+    .fetch_optional(&state.db)
+    .await?
+    .ok_or_else(|| AppError::Unauthorized("invalid email or password".to_string()))?;
+
+    let valid = verify_password(payload.password, user_row.password_hash).await?;
+    if !valid {
+        return Err(AppError::Unauthorized(
+            "invalid email or password".to_string(),
+        ));
+    }
+
+    let membership = sqlx::query_as::<_, OrgMembershipRow>(
+        r#"
+        SELECT
+            o.id AS organization_id,
+            o.name AS organization_name,
+            o.slug AS organization_slug,
+            o.created_at AS organization_created_at,
+            om.role AS role
+        FROM organization_members om
+        INNER JOIN organizations o ON o.id = om.organization_id
+        WHERE om.user_id = $1
+        ORDER BY o.created_at ASC
+        LIMIT 1
+        "#,
+    )
+    .bind(user_row.id)
+    .fetch_optional(&state.db)
+    .await?
+    .ok_or_else(|| AppError::Forbidden("user has no organization membership".to_string()))?;
+
+    let raw_token = generate_session_token();
+    let token_hash = hash_session_token(&raw_token, &state.session_secret);
+    let expires_at = session_expiry();
+
+    sqlx::query(
+        r#"
+        INSERT INTO sessions (token_hash, user_id, active_organization_id, expires_at)
+        VALUES ($1, $2, $3, $4)
+        "#,
+    )
+    .bind(&token_hash)
+    .bind(user_row.id)
+    .bind(membership.organization_id)
+    .bind(expires_at)
+    .execute(&state.db)
+    .await?;
+
+    let mut headers = HeaderMap::new();
+    attach_cookie(&mut headers, build_session_cookie(&raw_token)?);
+
+    Ok((
+        StatusCode::OK,
+        headers,
+        Json(AuthResponse {
+            user: UserSummary {
+                id: user_row.id,
+                email: user_row.email,
+                display_name: user_row.display_name,
+                created_at: user_row.created_at,
+            },
+            organization: OrganizationSummary {
+                id: membership.organization_id,
+                name: membership.organization_name,
+                slug: membership.organization_slug,
+                created_at: membership.organization_created_at,
+            },
+            role: membership.role,
+            default_board_id: None,
+        }),
+    ))
+}
+
+pub async fn logout(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> AppResult<(StatusCode, HeaderMap)> {
+    if let Some(raw_token) = extract_session_token(&headers) {
+        let token_hash = hash_session_token(&raw_token, &state.session_secret);
+        sqlx::query("DELETE FROM sessions WHERE token_hash = $1")
+            .bind(&token_hash)
+            .execute(&state.db)
+            .await?;
+    }
+
+    let mut resp_headers = HeaderMap::new();
+    attach_cookie(&mut resp_headers, build_clear_session_cookie());
+    Ok((StatusCode::NO_CONTENT, resp_headers))
+}
+
+pub async fn me(auth: AuthUser) -> Json<AuthResponse> {
+    Json(AuthResponse {
+        user: UserSummary {
+            id: auth.user_id,
+            email: auth.email,
+            display_name: auth.display_name,
+            created_at: auth.user_created_at,
+        },
+        organization: OrganizationSummary {
+            id: auth.organization_id,
+            name: auth.organization_name,
+            slug: auth.organization_slug,
+            created_at: auth.organization_created_at,
+        },
+        role: auth.role,
+        default_board_id: None,
+    })
+}
