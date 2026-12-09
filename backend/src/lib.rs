@@ -46,6 +46,12 @@ pub fn build_router(state: AppState) -> Router {
             "/api/v1/boards/{id}/state",
             get(routes::boards::get_board_state),
         )
+        .route(
+            "/api/v1/boards/{id}/items",
+            post(routes::items::create_item),
+        )
+        .route("/api/v1/items/{id}", patch(routes::items::update_item))
+        .route("/api/v1/items/{id}/move", post(routes::items::move_item))
         .layer(TraceLayer::new_for_http())
         .with_state(state)
 }

@@ -12,7 +12,7 @@ Execute these slices sequentially on branch `feat/milestone-1`. Verify tests and
   - Implement Argon2id registration (bootstrapping org + default board), login, logout, `me`, and auth extractor middleware enforcing `organization_id`.
   - Add integration tests verifying cross-tenant isolation (Org A cannot read/modify Org B boards or items).
 
-- [ ] **Slice 3: Kanban Board & Card Movement**
+- [x] **Slice 3: Kanban Board & Card Movement**
   - Implement board/column/item CRUD and transactional `POST /api/v1/items/:id/move` position reordering.
   - Build crisp Light/Dark minimalist board UI (`prefers-color-scheme` + manual toggle) with `@dnd-kit` drag-and-drop and quick-create (`N` shortcut).
 
