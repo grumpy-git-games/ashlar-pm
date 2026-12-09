@@ -52,6 +52,22 @@ pub fn build_router(state: AppState) -> Router {
         )
         .route("/api/v1/items/{id}", patch(routes::items::update_item))
         .route("/api/v1/items/{id}/move", post(routes::items::move_item))
+        .route(
+            "/api/v1/boards/{id}/feedback",
+            get(routes::feedback::list_feedback).post(routes::feedback::create_feedback),
+        )
+        .route(
+            "/api/v1/feedback/{id}/promote",
+            post(routes::feedback::promote_feedback),
+        )
+        .route(
+            "/api/v1/feedback/{id}/link",
+            post(routes::feedback::link_feedback),
+        )
+        .route(
+            "/api/v1/feedback/{id}/dismiss",
+            post(routes::feedback::dismiss_feedback),
+        )
         .layer(TraceLayer::new_for_http())
         .with_state(state)
 }

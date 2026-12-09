@@ -2,6 +2,8 @@ import type {
   AuthResponse,
   Board,
   BoardStateResponse,
+  FeedbackEntry,
+  FeedbackStatus,
   Item,
   ItemType,
   Priority,
@@ -14,6 +16,11 @@ export class ApiError extends Error {
     super(message);
     this.status = status;
   }
+}
+
+export interface FeedbackMutationResponse {
+  feedback: FeedbackEntry;
+  item?: Item;
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
@@ -147,5 +154,63 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(payload),
     });
+  },
+
+  listFeedback(
+    boardId: string,
+    status: FeedbackStatus | 'all' = 'untriaged'
+  ): Promise<FeedbackEntry[]> {
+    const query = status === 'all' ? '' : `?status=${encodeURIComponent(status)}`;
+    return request<FeedbackEntry[]>(`/api/v1/boards/${boardId}/feedback${query}`);
+  },
+  createFeedback(
+    boardId: string,
+    payload: {
+      source?: string;
+      reporter_label?: string;
+      summary: string;
+      details?: string;
+    }
+  ): Promise<FeedbackEntry> {
+    return request<FeedbackEntry>(`/api/v1/boards/${boardId}/feedback`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+  promoteFeedback(
+    feedbackId: string,
+    payload: {
+      item_type?: ItemType;
+      priority?: Priority;
+      severity?: Severity;
+    } = {}
+  ): Promise<FeedbackMutationResponse> {
+    return request<FeedbackMutationResponse>(
+      `/api/v1/feedback/${feedbackId}/promote`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    );
+  },
+  linkFeedback(
+    feedbackId: string,
+    itemId: string
+  ): Promise<FeedbackMutationResponse> {
+    return request<FeedbackMutationResponse>(
+      `/api/v1/feedback/${feedbackId}/link`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ item_id: itemId }),
+      }
+    );
+  },
+  dismissFeedback(feedbackId: string): Promise<FeedbackMutationResponse> {
+    return request<FeedbackMutationResponse>(
+      `/api/v1/feedback/${feedbackId}/dismiss`,
+      {
+        method: 'POST',
+      }
+    );
   },
 };

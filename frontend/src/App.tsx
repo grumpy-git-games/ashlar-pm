@@ -4,6 +4,7 @@ import { AuthScreen } from './components/AuthScreen';
 import { BoardView } from './components/BoardView';
 import { ItemModal, type ItemFormValues } from './components/ItemModal';
 import { TopBar } from './components/TopBar';
+import { TriageDrawer } from './components/TriageDrawer';
 import { useTheme } from './hooks/useTheme';
 import type { AuthResponse, Board, BoardStateResponse, Item } from './types';
 
@@ -57,6 +58,7 @@ export default function App() {
     undefined
   );
   const [editingItem, setEditingItem] = useState<Item | null>(null);
+  const [triageOpen, setTriageOpen] = useState(false);
 
   const loadBoardState = useCallback(async (boardId: string) => {
     const state = await api.getBoardState(boardId);
@@ -103,6 +105,7 @@ export default function App() {
         e.ctrlKey ||
         e.altKey ||
         itemModalOpen ||
+        triageOpen ||
         e.key.toLowerCase() !== 'n'
       ) {
         return;
@@ -124,7 +127,7 @@ export default function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [auth, boardState, itemModalOpen]);
+  }, [auth, boardState, itemModalOpen, triageOpen]);
 
   async function handleAuthenticated(session: AuthResponse) {
     setAuth(session);
@@ -138,6 +141,7 @@ export default function App() {
     setBoards([]);
     setActiveBoardId(null);
     setBoardState(null);
+    setTriageOpen(false);
   }
 
   async function handleSelectBoard(boardId: string) {
@@ -220,6 +224,7 @@ export default function App() {
         auth={auth}
         boards={boards}
         activeBoard={boardState?.board ?? null}
+        untriagedCount={boardState?.untriaged_feedback_count ?? 0}
         onSelectBoard={handleSelectBoard}
         onCreateBoard={handleCreateBoard}
         onOpenNewItem={() => {
@@ -227,6 +232,7 @@ export default function App() {
           setModalColumnId(boardState?.columns[0]?.id);
           setItemModalOpen(true);
         }}
+        onOpenTriage={() => setTriageOpen(true)}
         theme={theme}
         onChangeTheme={setTheme}
         onLogout={handleLogout}
@@ -269,6 +275,16 @@ export default function App() {
         onClose={() => setItemModalOpen(false)}
         onSubmit={handleSubmitItem}
       />
+
+      {activeBoardId && boardState && (
+        <TriageDrawer
+          open={triageOpen}
+          boardId={activeBoardId}
+          items={boardState.items}
+          onClose={() => setTriageOpen(false)}
+          onMutated={() => loadBoardState(activeBoardId)}
+        />
+      )}
     </div>
   );
 }

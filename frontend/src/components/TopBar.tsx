@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import {
   ChevronDown,
+  Inbox,
   LogOut,
   Monitor,
   Moon,
@@ -14,9 +15,11 @@ interface TopBarProps {
   auth: AuthResponse;
   boards: Board[];
   activeBoard: Board | null;
+  untriagedCount: number;
   onSelectBoard: (boardId: string) => void;
   onCreateBoard: (name: string) => Promise<void>;
   onOpenNewItem: () => void;
+  onOpenTriage: () => void;
   theme: ThemePreference;
   onChangeTheme: (pref: ThemePreference) => void;
   onLogout: () => Promise<void>;
@@ -26,9 +29,11 @@ export function TopBar({
   auth,
   boards,
   activeBoard,
+  untriagedCount,
   onSelectBoard,
   onCreateBoard,
   onOpenNewItem,
+  onOpenTriage,
   theme,
   onChangeTheme,
   onLogout,
@@ -90,7 +95,23 @@ export function TopBar({
           </div>
         </div>
 
-        <div className="flex items-center gap-2.5">
+        <div className="flex items-center gap-2">
+          {activeBoard && (
+            <button
+              type="button"
+              onClick={onOpenTriage}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-600 bg-[#F8F9FA] dark:bg-[#1E242B] hover:border-[#C59B27]/70 px-2.5 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 transition-colors"
+            >
+              <Inbox className="h-3.5 w-3.5 text-[#C59B27] dark:text-[#D4AF37]" />
+              <span className="hidden sm:inline">Triage Queue</span>
+              {untriagedCount > 0 && (
+                <span className="rounded-full bg-[#C59B27] dark:bg-[#D4AF37] px-1.5 py-0.5 text-[10px] font-bold text-slate-950">
+                  {untriagedCount}
+                </span>
+              )}
+            </button>
+          )}
+
           <button
             type="button"
             onClick={onOpenNewItem}

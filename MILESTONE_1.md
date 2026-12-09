@@ -16,7 +16,7 @@ Execute these slices sequentially on branch `feat/milestone-1`. Verify tests and
   - Implement board/column/item CRUD and transactional `POST /api/v1/items/:id/move` position reordering.
   - Build crisp Light/Dark minimalist board UI (`prefers-color-scheme` + manual toggle) with `@dnd-kit` drag-and-drop and quick-create (`N` shortcut).
 
-- [ ] **Slice 4: Separate Feedback Store, Triage Queue & Collation**
+- [x] **Slice 4: Separate Feedback Store, Triage Queue & Collation**
   - Implement `feedback_entries` endpoints (`create`, `list`, `promote`, `link`, `dismiss`) with transactional `feedback_count` updates and integration tests.
   - Build Triage Queue drawer/view in frontend allowing one-click promotion to Bug/Task or search-and-link collation onto an existing card, displaying report count badges (`×12 reports`) on cards.
 

@@ -1,0 +1,561 @@
+use axum::{
+    extract::{Path, Query, State},
+    http::StatusCode,
+    Json,
+};
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+use crate::{
+    auth::AuthUser,
+    error::{AppError, AppResult},
+    models::{FeedbackEntry, Item},
+    AppState,
+};
+
+const VALID_FEEDBACK_STATUSES: &[&str] = &["untriaged", "linked", "dismissed"];
+const VALID_ITEM_TYPES: &[&str] = &["task", "bug", "deal"];
+const VALID_PRIORITIES: &[&str] = &["low", "medium", "high", "critical"];
+const VALID_SEVERITIES: &[&str] = &["cosmetic", "minor", "major", "blocker"];
+
+#[derive(Deserialize)]
+pub struct ListFeedbackQuery {
+    pub status: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub struct CreateFeedbackRequest {
+    pub source: Option<String>,
+    pub reporter_label: Option<String>,
+    pub summary: String,
+    pub details: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub struct PromoteFeedbackRequest {
+    pub item_type: Option<String>,
+    pub column_id: Option<Uuid>,
+    pub title: Option<String>,
+    pub description: Option<String>,
+    pub priority: Option<String>,
+    pub severity: Option<String>,
+    pub build_version: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub struct LinkFeedbackRequest {
+    pub item_id: Uuid,
+}
+
+#[derive(Serialize)]
+pub struct FeedbackMutationResponse {
+    pub feedback: FeedbackEntry,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub item: Option<Item>,
+}
+
+fn validate_enum<'a>(val: &'a str, allowed: &[&str], field: &str) -> AppResult<&'a str> {
+    if allowed.contains(&val) {
+        Ok(val)
+    } else {
+        Err(AppError::BadRequest(format!(
+            "invalid {field}: must be one of {}",
+            allowed.join(", ")
+        )))
+    }
+}
+
+pub async fn list_feedback(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(board_id): Path<Uuid>,
+    Query(query): Query<ListFeedbackQuery>,
+) -> AppResult<Json<Vec<FeedbackEntry>>> {
+    let board_exists: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM boards WHERE id = $1 AND organization_id = $2)",
+    )
+    .bind(board_id)
+    .bind(auth.organization_id)
+    .fetch_one(&state.db)
+    .await?;
+
+    if !board_exists {
+        return Err(AppError::NotFound("board not found".to_string()));
+    }
+
+    let entries = match query
+        .status
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != "all")
+    {
+        Some(status) => {
+            validate_enum(status, VALID_FEEDBACK_STATUSES, "status")?;
+            sqlx::query_as::<_, FeedbackEntry>(
+                r#"
+                SELECT
+                    id, organization_id, board_id, linked_item_id, status,
+                    source, reporter_label, summary, details, created_at
+                FROM feedback_entries
+                WHERE board_id = $1 AND organization_id = $2 AND status = $3
+                ORDER BY created_at DESC
+                "#,
+            )
+            .bind(board_id)
+            .bind(auth.organization_id)
+            .bind(status)
+            .fetch_all(&state.db)
+            .await?
+        }
+        None => {
+            sqlx::query_as::<_, FeedbackEntry>(
+                r#"
+                SELECT
+                    id, organization_id, board_id, linked_item_id, status,
+                    source, reporter_label, summary, details, created_at
+                FROM feedback_entries
+                WHERE board_id = $1 AND organization_id = $2
+                ORDER BY created_at DESC
+                "#,
+            )
+            .bind(board_id)
+            .bind(auth.organization_id)
+            .fetch_all(&state.db)
+            .await?
+        }
+    };
+
+    Ok(Json(entries))
+}
+
+pub async fn create_feedback(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(board_id): Path<Uuid>,
+    Json(payload): Json<CreateFeedbackRequest>,
+) -> AppResult<(StatusCode, Json<FeedbackEntry>)> {
+    let summary = payload.summary.trim().to_string();
+    if summary.is_empty() {
+        return Err(AppError::BadRequest(
+            "feedback summary is required".to_string(),
+        ));
+    }
+
+    let source = payload
+        .source
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("internal")
+        .to_string();
+
+    let reporter_label = payload
+        .reporter_label
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+
+    let details = payload
+        .details
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+
+    let board_exists: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM boards WHERE id = $1 AND organization_id = $2)",
+    )
+    .bind(board_id)
+    .bind(auth.organization_id)
+    .fetch_one(&state.db)
+    .await?;
+
+    if !board_exists {
+        return Err(AppError::NotFound("board not found".to_string()));
+    }
+
+    let entry = sqlx::query_as::<_, FeedbackEntry>(
+        r#"
+        INSERT INTO feedback_entries (
+            id, organization_id, board_id, status, source, reporter_label, summary, details
+        )
+        VALUES ($1, $2, $3, 'untriaged', $4, $5, $6, $7)
+        RETURNING
+            id, organization_id, board_id, linked_item_id, status,
+            source, reporter_label, summary, details, created_at
+        "#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(auth.organization_id)
+    .bind(board_id)
+    .bind(&source)
+    .bind(&reporter_label)
+    .bind(&summary)
+    .bind(&details)
+    .fetch_one(&state.db)
+    .await?;
+
+    Ok((StatusCode::CREATED, Json(entry)))
+}
+
+pub async fn promote_feedback(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(feedback_id): Path<Uuid>,
+    payload: Option<Json<PromoteFeedbackRequest>>,
+) -> AppResult<(StatusCode, Json<FeedbackMutationResponse>)> {
+    let payload = payload.map(|Json(p)| p).unwrap_or(PromoteFeedbackRequest {
+        item_type: None,
+        column_id: None,
+        title: None,
+        description: None,
+        priority: None,
+        severity: None,
+        build_version: None,
+    });
+
+    let item_type = payload.item_type.as_deref().unwrap_or("bug");
+    validate_enum(item_type, VALID_ITEM_TYPES, "item_type")?;
+
+    let priority = payload.priority.as_deref().unwrap_or("medium");
+    validate_enum(priority, VALID_PRIORITIES, "priority")?;
+
+    let severity = match payload
+        .severity
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(sev) => Some(validate_enum(sev, VALID_SEVERITIES, "severity")?.to_string()),
+        None => None,
+    };
+
+    let build_version = payload
+        .build_version
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+
+    let mut tx = state.db.begin().await?;
+
+    let entry = sqlx::query_as::<_, FeedbackEntry>(
+        r#"
+        SELECT
+            id, organization_id, board_id, linked_item_id, status,
+            source, reporter_label, summary, details, created_at
+        FROM feedback_entries
+        WHERE id = $1 AND organization_id = $2
+        FOR UPDATE
+        "#,
+    )
+    .bind(feedback_id)
+    .bind(auth.organization_id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or_else(|| AppError::NotFound("feedback entry not found".to_string()))?;
+
+    if entry.status == "linked" && entry.linked_item_id.is_some() {
+        return Err(AppError::Conflict(
+            "feedback entry is already linked to an item".to_string(),
+        ));
+    }
+
+    let column_id = match payload.column_id {
+        Some(col_id) => {
+            let col_ok: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM columns WHERE id = $1 AND board_id = $2 AND organization_id = $3)",
+            )
+            .bind(col_id)
+            .bind(entry.board_id)
+            .bind(auth.organization_id)
+            .fetch_one(&mut *tx)
+            .await?;
+            if !col_ok {
+                return Err(AppError::BadRequest(
+                    "column does not belong to this board".to_string(),
+                ));
+            }
+            col_id
+        }
+        None => sqlx::query_scalar::<_, Uuid>(
+            r#"
+            SELECT id
+            FROM columns
+            WHERE board_id = $1 AND organization_id = $2
+            ORDER BY position ASC
+            LIMIT 1
+            "#,
+        )
+        .bind(entry.board_id)
+        .bind(auth.organization_id)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or_else(|| AppError::BadRequest("board has no columns".to_string()))?,
+    };
+
+    let title = payload
+        .title
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| entry.summary.clone());
+
+    let description = payload
+        .description
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| entry.details.clone());
+
+    let next_position: i32 = sqlx::query_scalar(
+        r#"
+        SELECT COALESCE(MAX(position), -1) + 1
+        FROM items
+        WHERE column_id = $1 AND organization_id = $2
+        "#,
+    )
+    .bind(column_id)
+    .bind(auth.organization_id)
+    .fetch_one(&mut *tx)
+    .await?;
+
+    let item = sqlx::query_as::<_, Item>(
+        r#"
+        INSERT INTO items (
+            id, organization_id, board_id, column_id, item_type, title,
+            description, priority, severity, build_version, position,
+            feedback_count, created_by
+        )
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 1, $12)
+        RETURNING
+            id, organization_id, board_id, column_id, item_type, title,
+            description, priority, severity, build_version, position,
+            feedback_count, created_by, created_at, updated_at
+        "#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(auth.organization_id)
+    .bind(entry.board_id)
+    .bind(column_id)
+    .bind(item_type)
+    .bind(&title)
+    .bind(&description)
+    .bind(priority)
+    .bind(&severity)
+    .bind(&build_version)
+    .bind(next_position)
+    .bind(auth.user_id)
+    .fetch_one(&mut *tx)
+    .await?;
+
+    let updated_feedback = sqlx::query_as::<_, FeedbackEntry>(
+        r#"
+        UPDATE feedback_entries
+        SET linked_item_id = $1, status = 'linked'
+        WHERE id = $2 AND organization_id = $3
+        RETURNING
+            id, organization_id, board_id, linked_item_id, status,
+            source, reporter_label, summary, details, created_at
+        "#,
+    )
+    .bind(item.id)
+    .bind(feedback_id)
+    .bind(auth.organization_id)
+    .fetch_one(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
+
+    Ok((
+        StatusCode::CREATED,
+        Json(FeedbackMutationResponse {
+            feedback: updated_feedback,
+            item: Some(item),
+        }),
+    ))
+}
+
+pub async fn link_feedback(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(feedback_id): Path<Uuid>,
+    Json(payload): Json<LinkFeedbackRequest>,
+) -> AppResult<Json<FeedbackMutationResponse>> {
+    let mut tx = state.db.begin().await?;
+
+    let entry = sqlx::query_as::<_, FeedbackEntry>(
+        r#"
+        SELECT
+            id, organization_id, board_id, linked_item_id, status,
+            source, reporter_label, summary, details, created_at
+        FROM feedback_entries
+        WHERE id = $1 AND organization_id = $2
+        FOR UPDATE
+        "#,
+    )
+    .bind(feedback_id)
+    .bind(auth.organization_id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or_else(|| AppError::NotFound("feedback entry not found".to_string()))?;
+
+    let target_item = sqlx::query_as::<_, Item>(
+        r#"
+        SELECT
+            id, organization_id, board_id, column_id, item_type, title,
+            description, priority, severity, build_version, position,
+            feedback_count, created_by, created_at, updated_at
+        FROM items
+        WHERE id = $1 AND organization_id = $2
+        FOR UPDATE
+        "#,
+    )
+    .bind(payload.item_id)
+    .bind(auth.organization_id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or_else(|| AppError::NotFound("target item not found".to_string()))?;
+
+    if target_item.board_id != entry.board_id {
+        return Err(AppError::BadRequest(
+            "target item belongs to a different board".to_string(),
+        ));
+    }
+
+    if entry.status == "linked" && entry.linked_item_id == Some(target_item.id) {
+        tx.commit().await?;
+        return Ok(Json(FeedbackMutationResponse {
+            feedback: entry,
+            item: Some(target_item),
+        }));
+    }
+
+    if entry.status == "linked" {
+        if let Some(prev_item_id) = entry.linked_item_id {
+            sqlx::query(
+                r#"
+                UPDATE items
+                SET feedback_count = GREATEST(feedback_count - 1, 0),
+                    updated_at = now()
+                WHERE id = $1 AND organization_id = $2
+                "#,
+            )
+            .bind(prev_item_id)
+            .bind(auth.organization_id)
+            .execute(&mut *tx)
+            .await?;
+        }
+    }
+
+    let updated_item = sqlx::query_as::<_, Item>(
+        r#"
+        UPDATE items
+        SET feedback_count = feedback_count + 1,
+            updated_at = now()
+        WHERE id = $1 AND organization_id = $2
+        RETURNING
+            id, organization_id, board_id, column_id, item_type, title,
+            description, priority, severity, build_version, position,
+            feedback_count, created_by, created_at, updated_at
+        "#,
+    )
+    .bind(target_item.id)
+    .bind(auth.organization_id)
+    .fetch_one(&mut *tx)
+    .await?;
+
+    let updated_feedback = sqlx::query_as::<_, FeedbackEntry>(
+        r#"
+        UPDATE feedback_entries
+        SET linked_item_id = $1, status = 'linked'
+        WHERE id = $2 AND organization_id = $3
+        RETURNING
+            id, organization_id, board_id, linked_item_id, status,
+            source, reporter_label, summary, details, created_at
+        "#,
+    )
+    .bind(target_item.id)
+    .bind(feedback_id)
+    .bind(auth.organization_id)
+    .fetch_one(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
+
+    Ok(Json(FeedbackMutationResponse {
+        feedback: updated_feedback,
+        item: Some(updated_item),
+    }))
+}
+
+pub async fn dismiss_feedback(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(feedback_id): Path<Uuid>,
+) -> AppResult<Json<FeedbackMutationResponse>> {
+    let mut tx = state.db.begin().await?;
+
+    let entry = sqlx::query_as::<_, FeedbackEntry>(
+        r#"
+        SELECT
+            id, organization_id, board_id, linked_item_id, status,
+            source, reporter_label, summary, details, created_at
+        FROM feedback_entries
+        WHERE id = $1 AND organization_id = $2
+        FOR UPDATE
+        "#,
+    )
+    .bind(feedback_id)
+    .bind(auth.organization_id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or_else(|| AppError::NotFound("feedback entry not found".to_string()))?;
+
+    let mut updated_item = None;
+    if entry.status == "linked" {
+        if let Some(prev_item_id) = entry.linked_item_id {
+            updated_item = sqlx::query_as::<_, Item>(
+                r#"
+                UPDATE items
+                SET feedback_count = GREATEST(feedback_count - 1, 0),
+                    updated_at = now()
+                WHERE id = $1 AND organization_id = $2
+                RETURNING
+                    id, organization_id, board_id, column_id, item_type, title,
+                    description, priority, severity, build_version, position,
+                    feedback_count, created_by, created_at, updated_at
+                "#,
+            )
+            .bind(prev_item_id)
+            .bind(auth.organization_id)
+            .fetch_optional(&mut *tx)
+            .await?;
+        }
+    }
+
+    let updated_feedback = sqlx::query_as::<_, FeedbackEntry>(
+        r#"
+        UPDATE feedback_entries
+        SET status = 'dismissed', linked_item_id = NULL
+        WHERE id = $1 AND organization_id = $2
+        RETURNING
+            id, organization_id, board_id, linked_item_id, status,
+            source, reporter_label, summary, details, created_at
+        "#,
+    )
+    .bind(feedback_id)
+    .bind(auth.organization_id)
+    .fetch_one(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
+
+    Ok(Json(FeedbackMutationResponse {
+        feedback: updated_feedback,
+        item: updated_item,
+    }))
+}
