@@ -1,0 +1,45 @@
+pub mod config;
+pub mod error;
+pub mod routes;
+
+use axum::{routing::get, Router};
+use sqlx::{postgres::PgPoolOptions, PgPool};
+use tower_http::trace::TraceLayer;
+
+use crate::config::AppConfig;
+
+#[derive(Clone)]
+pub struct AppState {
+    pub db: PgPool,
+    pub session_secret: String,
+}
+
+pub async fn connect_db(database_url: &str) -> Result<PgPool, sqlx::Error> {
+    PgPoolOptions::new()
+        .max_connections(10)
+        .connect(database_url)
+        .await
+}
+
+pub async fn run_migrations(pool: &PgPool) -> Result<(), sqlx::migrate::MigrateError> {
+    sqlx::migrate!("./migrations").run(pool).await
+}
+
+pub fn build_router(state: AppState) -> Router {
+    Router::new()
+        .route("/api/v1/health", get(routes::health::health_check))
+        .layer(TraceLayer::new_for_http())
+        .with_state(state)
+}
+
+pub async fn create_app(config: &AppConfig) -> Result<Router, Box<dyn std::error::Error>> {
+    let db = connect_db(&config.database_url).await?;
+    run_migrations(&db).await?;
+
+    let state = AppState {
+        db,
+        session_secret: config.session_secret.clone(),
+    };
+
+    Ok(build_router(state))
+}

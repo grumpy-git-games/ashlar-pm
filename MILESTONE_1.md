@@ -2,7 +2,7 @@
 
 Execute these slices sequentially on branch `feat/milestone-1`. Verify tests and builds after each slice before committing.
 
-- [ ] **Slice 1: Repo Scaffold & Docker Compose**
+- [x] **Slice 1: Repo Scaffold & Docker Compose**
   - Initialize `/backend` Cargo project (`ashlar-pm`) and `/frontend` Vite + React + TS + Tailwind project.
   - Add `.gitignore`, `.env.example`, and root `docker-compose.yml` running PostgreSQL 16 and `ashlar-pm`.
   - Configure `sqlx` migrations and health check endpoint `GET /api/v1/health`.

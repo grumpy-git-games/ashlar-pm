@@ -1,4 +1,3 @@
-cat <<'EOF' > .gitignore
 # Secrets & local environment files
 .env
 .env.*
@@ -30,4 +29,3 @@ Thumbs.db
 !.vscode/settings.json
 .idea/
 *.swp
-EOF
