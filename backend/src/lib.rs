@@ -1,5 +1,6 @@
 pub mod auth;
 pub mod config;
+pub mod demo;
 pub mod error;
 pub mod models;
 pub mod rate_limit;
@@ -26,6 +27,7 @@ pub struct AppState {
     pub db: PgPool,
     pub session_secret: String,
     pub intake_rate_limiter: IntakeRateLimiter,
+    pub seed_demo_data: bool,
 }
 
 impl AppState {
@@ -34,11 +36,17 @@ impl AppState {
             db,
             session_secret,
             intake_rate_limiter: IntakeRateLimiter::default(),
+            seed_demo_data: false,
         }
     }
 
     pub fn with_intake_rate_limiter(mut self, limiter: IntakeRateLimiter) -> Self {
         self.intake_rate_limiter = limiter;
+        self
+    }
+
+    pub fn with_seed_demo_data(mut self, enabled: bool) -> Self {
+        self.seed_demo_data = enabled;
         self
     }
 }
@@ -112,6 +120,7 @@ pub fn build_router_with_static(state: AppState, static_dir: Option<&Path>) -> R
             delete(routes::intake::revoke_intake_token),
         )
         .route("/intake", post(routes::intake::external_intake))
+        .route("/demo/reset", post(routes::demo::reset_demo))
         .fallback(api_not_found);
 
     let mut router = Router::new().nest("/api/v1", api_router);
@@ -129,7 +138,15 @@ pub async fn create_app(config: &AppConfig) -> Result<Router, Box<dyn std::error
     let db = connect_db(&config.database_url).await?;
     run_migrations(&db).await?;
 
-    let state = AppState::new(db, config.session_secret.clone());
+    if config.seed_demo_data {
+        demo::seed_demo_workspace_if_needed(&db).await?;
+        tracing::warn!(
+            "SEED_DEMO_DATA=true: local sandbox demo workspace (ashlar@example.com) is enabled"
+        );
+    }
+
+    let state =
+        AppState::new(db, config.session_secret.clone()).with_seed_demo_data(config.seed_demo_data);
 
     let static_path = config.static_dir.as_deref().map(Path::new);
     if let Some(path) = static_path {

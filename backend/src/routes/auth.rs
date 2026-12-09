@@ -14,6 +14,7 @@ use crate::{
         generate_session_token, hash_password, hash_session_token, session_expiry, verify_password,
         AuthUser,
     },
+    demo::DEMO_USER_EMAIL,
     error::{AppError, AppResult},
     models::{OrganizationSummary, UserSummary},
     AppState,
@@ -38,6 +39,7 @@ pub struct AuthResponse {
     pub user: UserSummary,
     pub organization: OrganizationSummary,
     pub role: String,
+    pub demo_mode: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub default_board_id: Option<Uuid>,
 }
@@ -89,10 +91,39 @@ fn is_unique_violation(err: &sqlx::Error) -> bool {
 
 pub async fn register(
     State(state): State<AppState>,
+    req_headers: HeaderMap,
     Json(payload): Json<RegisterRequest>,
 ) -> AppResult<(StatusCode, HeaderMap, Json<AuthResponse>)> {
+    // Demo user session is strictly confined to "Ashlar Demo Studio" and may never create other orgs.
+    if let Some(raw_token) = extract_session_token(&req_headers) {
+        let token_hash = hash_session_token(&raw_token, &state.session_secret);
+        let session_email: Option<String> = sqlx::query_scalar(
+            r#"
+            SELECT u.email
+            FROM sessions s
+            INNER JOIN users u ON u.id = s.user_id
+            WHERE s.token_hash = $1 AND s.expires_at > now()
+            "#,
+        )
+        .bind(&token_hash)
+        .fetch_optional(&state.db)
+        .await?;
+
+        if session_email.as_deref() == Some(DEMO_USER_EMAIL) {
+            return Err(AppError::Forbidden(
+                "demo user cannot create other organizations".to_string(),
+            ));
+        }
+    }
+
     let email = payload.email.trim().to_lowercase();
     let display_name = payload.display_name.trim().to_string();
+
+    if state.seed_demo_data && email == DEMO_USER_EMAIL {
+        return Err(AppError::Forbidden(
+            "demo account email is reserved while SEED_DEMO_DATA=true".to_string(),
+        ));
+    }
 
     if email.is_empty() || !email.contains('@') || !email.contains('.') {
         return Err(AppError::BadRequest("valid email is required".to_string()));
@@ -245,6 +276,7 @@ pub async fn register(
             user,
             organization: org,
             role: "owner".to_string(),
+            demo_mode: false,
             default_board_id: Some(board_id),
         }),
     ))
@@ -320,6 +352,8 @@ pub async fn login(
     let mut headers = HeaderMap::new();
     attach_cookie(&mut headers, build_session_cookie(&raw_token)?);
 
+    let demo_mode = state.seed_demo_data && user_row.email == DEMO_USER_EMAIL;
+
     Ok((
         StatusCode::OK,
         headers,
@@ -337,6 +371,7 @@ pub async fn login(
                 created_at: membership.organization_created_at,
             },
             role: membership.role,
+            demo_mode,
             default_board_id: None,
         }),
     ))
@@ -359,7 +394,8 @@ pub async fn logout(
     Ok((StatusCode::NO_CONTENT, resp_headers))
 }
 
-pub async fn me(auth: AuthUser) -> Json<AuthResponse> {
+pub async fn me(auth: AuthUser, State(state): State<AppState>) -> Json<AuthResponse> {
+    let demo_mode = state.seed_demo_data && auth.email == DEMO_USER_EMAIL;
     Json(AuthResponse {
         user: UserSummary {
             id: auth.user_id,
@@ -374,6 +410,7 @@ pub async fn me(auth: AuthUser) -> Json<AuthResponse> {
             created_at: auth.organization_created_at,
         },
         role: auth.role,
+        demo_mode,
         default_board_id: None,
     })
 }

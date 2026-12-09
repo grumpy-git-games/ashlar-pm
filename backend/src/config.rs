@@ -10,6 +10,7 @@ pub struct AppConfig {
     pub database_url: String,
     pub session_secret: String,
     pub static_dir: Option<String>,
+    pub seed_demo_data: bool,
 }
 
 #[derive(Debug, Error)]
@@ -63,12 +64,17 @@ impl AppConfig {
             .map(|v| v.trim().to_string())
             .filter(|v| !v.is_empty());
 
+        let seed_demo_data = lookup("SEED_DEMO_DATA")
+            .map(|v| v.trim() == "true")
+            .unwrap_or(false);
+
         Ok(Self {
             host,
             port,
             database_url,
             session_secret,
             static_dir,
+            seed_demo_data,
         })
     }
 
@@ -127,5 +133,30 @@ mod tests {
         assert_eq!(cfg.host, "0.0.0.0");
         assert_eq!(cfg.port, 8080);
         assert_eq!(cfg.bind_addr(), "0.0.0.0:8080");
+        assert!(!cfg.seed_demo_data);
+    }
+
+    #[test]
+    fn seed_demo_data_defaults_false_unless_explicitly_true() {
+        for raw in ["false", "FALSE", "1", "yes", "TRUE", ""] {
+            let cfg = AppConfig::from_lookup(lookup_from(&[
+                ("DATABASE_URL", "postgres://user:pass@localhost:5432/db"),
+                ("SESSION_SECRET", "0123456789abcdef0123456789abcdef"),
+                ("SEED_DEMO_DATA", raw),
+            ]))
+            .expect("valid config");
+            assert!(
+                !cfg.seed_demo_data,
+                "expected SEED_DEMO_DATA={raw:?} to resolve to false"
+            );
+        }
+
+        let enabled = AppConfig::from_lookup(lookup_from(&[
+            ("DATABASE_URL", "postgres://user:pass@localhost:5432/db"),
+            ("SESSION_SECRET", "0123456789abcdef0123456789abcdef"),
+            ("SEED_DEMO_DATA", "true"),
+        ]))
+        .expect("valid config");
+        assert!(enabled.seed_demo_data);
     }
 }
