@@ -18,10 +18,10 @@ async fn setup_app() -> Router {
         .expect("connect to test postgres");
     run_migrations(&pool).await.expect("run migrations");
 
-    build_router(AppState {
-        db: pool,
-        session_secret: "test-session-secret-with-more-than-32-bytes-entropy".to_string(),
-    })
+    build_router(AppState::new(
+        pool,
+        "test-session-secret-with-more-than-32-bytes-entropy".to_string(),
+    ))
 }
 
 fn extract_cookie(headers: &axum::http::HeaderMap) -> Option<String> {

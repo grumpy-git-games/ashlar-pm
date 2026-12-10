@@ -17,10 +17,10 @@ async fn health_endpoint_returns_ok_with_postgres() {
         .expect("connect to test postgres");
     run_migrations(&pool).await.expect("run migrations");
 
-    let app = build_router(AppState {
-        db: pool,
-        session_secret: "0123456789abcdef0123456789abcdef".to_string(),
-    });
+    let app = build_router(AppState::new(
+        pool,
+        "0123456789abcdef0123456789abcdef".to_string(),
+    ));
 
     let response = app
         .oneshot(

@@ -1,13 +1,25 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { api, ApiError } from './api';
 import { AuthScreen } from './components/AuthScreen';
 import { BoardHeader } from './components/BoardHeader';
+import { BoardSettingsModal } from './components/BoardSettingsModal';
 import { BoardView } from './components/BoardView';
+import { DemoBanner } from './components/DemoBanner';
 import { ItemModal, type ItemFormValues } from './components/ItemModal';
+import { SprintManagerModal } from './components/SprintManagerModal';
 import { TopBar } from './components/TopBar';
 import { TriageDrawer } from './components/TriageDrawer';
 import { useTheme } from './hooks/useTheme';
-import type { AuthResponse, Board, BoardStateResponse, Item } from './types';
+import type {
+  AuthResponse,
+  Board,
+  BoardStateResponse,
+  BurndownResponse,
+  Item,
+  Sprint,
+} from './types';
+
+const DEMO_USER_EMAIL = 'ashlar@example.com';
 
 function applyOptimisticMove(
   state: BoardStateResponse,
@@ -52,6 +64,10 @@ export default function App() {
   const [boards, setBoards] = useState<Board[]>([]);
   const [activeBoardId, setActiveBoardId] = useState<string | null>(null);
   const [boardState, setBoardState] = useState<BoardStateResponse | null>(null);
+  const [sprints, setSprints] = useState<Sprint[]>([]);
+  const [selectedSprintId, setSelectedSprintId] = useState<string>('');
+  const [burndown, setBurndown] = useState<BurndownResponse | null>(null);
+  const [showBurndown, setShowBurndown] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const [itemModalOpen, setItemModalOpen] = useState(false);
@@ -60,12 +76,75 @@ export default function App() {
   );
   const [editingItem, setEditingItem] = useState<Item | null>(null);
   const [triageOpen, setTriageOpen] = useState(false);
+  const [sprintManagerOpen, setSprintManagerOpen] = useState(false);
+  const [boardSettingsOpen, setBoardSettingsOpen] = useState(false);
   const [togglingGamification, setTogglingGamification] = useState(false);
+  const [resettingDemo, setResettingDemo] = useState(false);
 
-  const loadBoardState = useCallback(async (boardId: string) => {
-    const state = await api.getBoardState(boardId);
-    setBoardState(state);
+  const isDemoUser = auth?.user.email === DEMO_USER_EMAIL;
+
+  const loadBurndownForSprint = useCallback(async (sprintId: string | null) => {
+    if (!sprintId) {
+      setBurndown(null);
+      return;
+    }
+    try {
+      const data = await api.getSprintBurndown(sprintId);
+      setBurndown(data);
+    } catch {
+      setBurndown(null);
+    }
   }, []);
+
+  const loadBoardData = useCallback(
+    async (boardId: string, preferredSprintId?: string) => {
+      const [state, sprintList] = await Promise.all([
+        api.getBoardState(boardId),
+        api.listSprints(boardId),
+      ]);
+      setBoardState(state);
+      setSprints(sprintList);
+
+      const resolvedSprintFilter =
+        preferredSprintId !== undefined
+          ? sprintList.some((s) => s.id === preferredSprintId)
+            ? preferredSprintId
+            : ''
+          : '';
+      setSelectedSprintId(resolvedSprintFilter);
+
+      const chartSprint =
+        (resolvedSprintFilter &&
+          sprintList.find((s) => s.id === resolvedSprintFilter)) ||
+        sprintList.find((s) => s.status === 'active') ||
+        sprintList[0] ||
+        null;
+
+      if (chartSprint) {
+        await loadBurndownForSprint(chartSprint.id);
+      } else {
+        setBurndown(null);
+        setShowBurndown(false);
+      }
+    },
+    [loadBurndownForSprint]
+  );
+
+  const refreshActiveBoard = useCallback(async () => {
+    if (!activeBoardId) return;
+    const [state, sprintList] = await Promise.all([
+      api.getBoardState(activeBoardId),
+      api.listSprints(activeBoardId),
+    ]);
+    setBoardState(state);
+    setSprints(sprintList);
+    const chartSprintId =
+      selectedSprintId ||
+      sprintList.find((s) => s.status === 'active')?.id ||
+      sprintList[0]?.id ||
+      null;
+    await loadBurndownForSprint(chartSprintId);
+  }, [activeBoardId, selectedSprintId, loadBurndownForSprint]);
 
   const loadWorkspace = useCallback(
     async (preferredBoardId?: string) => {
@@ -77,12 +156,14 @@ export default function App() {
         null;
       setActiveBoardId(selected);
       if (selected) {
-        await loadBoardState(selected);
+        await loadBoardData(selected);
       } else {
         setBoardState(null);
+        setSprints([]);
+        setBurndown(null);
       }
     },
-    [loadBoardState]
+    [loadBoardData]
   );
 
   useEffect(() => {
@@ -108,6 +189,8 @@ export default function App() {
         e.altKey ||
         itemModalOpen ||
         triageOpen ||
+        sprintManagerOpen ||
+        boardSettingsOpen ||
         e.key.toLowerCase() !== 'n'
       ) {
         return;
@@ -129,7 +212,28 @@ export default function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [auth, boardState, itemModalOpen, triageOpen]);
+  }, [
+    auth,
+    boardState,
+    itemModalOpen,
+    triageOpen,
+    sprintManagerOpen,
+    boardSettingsOpen,
+  ]);
+
+  const filteredBoardState = useMemo<BoardStateResponse | null>(() => {
+    if (!boardState) return null;
+    if (!selectedSprintId) return boardState;
+    return {
+      ...boardState,
+      items: boardState.items.filter((i) => i.sprint_id === selectedSprintId),
+    };
+  }, [boardState, selectedSprintId]);
+
+  const defaultSprintIdForNewCard = useMemo(() => {
+    if (selectedSprintId) return selectedSprintId;
+    return sprints.find((s) => s.status === 'active')?.id ?? null;
+  }, [selectedSprintId, sprints]);
 
   async function handleAuthenticated(session: AuthResponse) {
     setAuth(session);
@@ -143,17 +247,48 @@ export default function App() {
     setBoards([]);
     setActiveBoardId(null);
     setBoardState(null);
+    setSprints([]);
+    setBurndown(null);
+    setShowBurndown(false);
     setTriageOpen(false);
+    setSprintManagerOpen(false);
+    setBoardSettingsOpen(false);
+  }
+
+  async function handleResetDemo() {
+    setResettingDemo(true);
+    setError(null);
+    try {
+      await api.resetDemoData();
+      await loadWorkspace();
+    } catch (err) {
+      setError(
+        err instanceof ApiError ? err.message : 'Failed to reset demo workspace'
+      );
+    } finally {
+      setResettingDemo(false);
+    }
   }
 
   async function handleSelectBoard(boardId: string) {
     setActiveBoardId(boardId);
     setError(null);
+    setShowBurndown(false);
     try {
-      await loadBoardState(boardId);
+      await loadBoardData(boardId);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Failed to load board');
     }
+  }
+
+  async function handleSelectSprint(sprintId: string) {
+    setSelectedSprintId(sprintId);
+    const chartTarget =
+      sprintId ||
+      sprints.find((s) => s.status === 'active')?.id ||
+      sprints[0]?.id ||
+      null;
+    await loadBurndownForSprint(chartTarget);
   }
 
   async function handleCreateBoard(name: string) {
@@ -199,7 +334,7 @@ export default function App() {
         target_column_id: targetColumnId,
         target_position: targetPosition,
       });
-      await loadBoardState(activeBoardId);
+      await refreshActiveBoard();
     } catch (err) {
       setBoardState(previous);
       setError(err instanceof ApiError ? err.message : 'Failed to move card');
@@ -210,25 +345,33 @@ export default function App() {
     if (!activeBoardId) return;
     if (editingItem) {
       await api.updateItem(editingItem.id, {
+        sprint_id: values.sprint_id,
         item_type: values.item_type,
         title: values.title,
         description: values.description || null,
         priority: values.priority,
         severity: values.severity || null,
         build_version: values.build_version || null,
+        story_points: values.story_points,
+        deal_value_cents: values.deal_value_cents,
+        deal_contact: values.deal_contact || null,
       });
     } else {
       await api.createItem(activeBoardId, {
         column_id: values.column_id || undefined,
+        sprint_id: values.sprint_id,
         item_type: values.item_type,
         title: values.title,
         description: values.description || undefined,
         priority: values.priority,
         severity: values.severity || null,
         build_version: values.build_version || undefined,
+        story_points: values.story_points,
+        deal_value_cents: values.deal_value_cents,
+        deal_contact: values.deal_contact || undefined,
       });
     }
-    await loadBoardState(activeBoardId);
+    await refreshActiveBoard();
   }
 
   if (loadingAuth) {
@@ -245,6 +388,10 @@ export default function App() {
 
   return (
     <div className="min-h-screen bg-[#F8F9FA] dark:bg-[#1E242B] text-slate-900 dark:text-slate-100">
+      {isDemoUser && (
+        <DemoBanner resetting={resettingDemo} onReset={handleResetDemo} />
+      )}
+
       <TopBar
         auth={auth}
         boards={boards}
@@ -271,15 +418,23 @@ export default function App() {
         </div>
       )}
 
-      {boardState ? (
+      {boardState && filteredBoardState ? (
         <>
           <BoardHeader
             boardState={boardState}
+            sprints={sprints}
+            selectedSprintId={selectedSprintId}
+            burndown={burndown}
+            showBurndown={showBurndown}
             toggling={togglingGamification}
+            onSelectSprint={(id) => void handleSelectSprint(id)}
+            onToggleBurndown={() => setShowBurndown((prev) => !prev)}
+            onOpenSprintManager={() => setSprintManagerOpen(true)}
+            onOpenSettings={() => setBoardSettingsOpen(true)}
             onToggleGamification={handleToggleGamification}
           />
           <BoardView
-            boardState={boardState}
+            boardState={filteredBoardState}
             onMoveItem={handleMoveItem}
             onAddCard={(columnId) => {
               setEditingItem(null);
@@ -302,6 +457,8 @@ export default function App() {
       <ItemModal
         open={itemModalOpen}
         columns={boardState?.columns ?? []}
+        sprints={sprints}
+        defaultSprintId={defaultSprintIdForNewCard}
         initialColumnId={modalColumnId}
         editingItem={editingItem}
         onClose={() => setItemModalOpen(false)}
@@ -309,13 +466,33 @@ export default function App() {
       />
 
       {activeBoardId && boardState && (
-        <TriageDrawer
-          open={triageOpen}
-          boardId={activeBoardId}
-          items={boardState.items}
-          onClose={() => setTriageOpen(false)}
-          onMutated={() => loadBoardState(activeBoardId)}
-        />
+        <>
+          <TriageDrawer
+            open={triageOpen}
+            boardId={activeBoardId}
+            items={boardState.items}
+            onClose={() => setTriageOpen(false)}
+            onMutated={refreshActiveBoard}
+          />
+
+          <SprintManagerModal
+            open={sprintManagerOpen}
+            boardId={activeBoardId}
+            sprints={sprints}
+            onClose={() => setSprintManagerOpen(false)}
+            onChanged={async (sprintId) => {
+              await loadBoardData(activeBoardId, selectedSprintId || sprintId);
+            }}
+          />
+
+          <BoardSettingsModal
+            open={boardSettingsOpen}
+            board={boardState.board}
+            togglingGamification={togglingGamification}
+            onToggleGamification={handleToggleGamification}
+            onClose={() => setBoardSettingsOpen(false)}
+          />
+        </>
       )}
     </div>
   );

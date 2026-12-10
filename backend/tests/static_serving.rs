@@ -28,10 +28,10 @@ async fn static_assets_spa_fallback_and_gamification_toggle() {
     std::fs::write(temp_dir.join("assets/app.js"), "console.log('ashlar');").unwrap();
 
     let app = build_router_with_static(
-        AppState {
-            db: pool,
-            session_secret: "test-session-secret-with-more-than-32-bytes-entropy".to_string(),
-        },
+        AppState::new(
+            pool,
+            "test-session-secret-with-more-than-32-bytes-entropy".to_string(),
+        ),
         Some(&temp_dir),
     );
 

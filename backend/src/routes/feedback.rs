@@ -262,26 +262,23 @@ pub async fn promote_feedback(
         ));
     }
 
-    let column_id = match payload.column_id {
-        Some(col_id) => {
-            let col_ok: bool = sqlx::query_scalar(
-                "SELECT EXISTS(SELECT 1 FROM columns WHERE id = $1 AND board_id = $2 AND organization_id = $3)",
-            )
-            .bind(col_id)
-            .bind(entry.board_id)
-            .bind(auth.organization_id)
-            .fetch_one(&mut *tx)
-            .await?;
-            if !col_ok {
-                return Err(AppError::BadRequest(
-                    "column does not belong to this board".to_string(),
-                ));
-            }
-            col_id
-        }
-        None => sqlx::query_scalar::<_, Uuid>(
+    let (column_id, col_is_done): (Uuid, bool) = match payload.column_id {
+        Some(col_id) => sqlx::query_as::<_, (Uuid, bool)>(
             r#"
-            SELECT id
+            SELECT id, is_done_column
+            FROM columns
+            WHERE id = $1 AND board_id = $2 AND organization_id = $3
+            "#,
+        )
+        .bind(col_id)
+        .bind(entry.board_id)
+        .bind(auth.organization_id)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or_else(|| AppError::BadRequest("column does not belong to this board".to_string()))?,
+        None => sqlx::query_as::<_, (Uuid, bool)>(
+            r#"
+            SELECT id, is_done_column
             FROM columns
             WHERE board_id = $1 AND organization_id = $2
             ORDER BY position ASC
@@ -328,13 +325,17 @@ pub async fn promote_feedback(
         INSERT INTO items (
             id, organization_id, board_id, column_id, item_type, title,
             description, priority, severity, build_version, position,
-            feedback_count, created_by
+            feedback_count, created_by, completed_at
         )
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 1, $12)
+        VALUES (
+            $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 1, $12,
+            CASE WHEN $13 THEN now() ELSE NULL END
+        )
         RETURNING
-            id, organization_id, board_id, column_id, item_type, title,
-            description, priority, severity, build_version, position,
-            feedback_count, created_by, created_at, updated_at
+            id, organization_id, board_id, column_id, sprint_id, item_type, title,
+            description, priority, severity, build_version, story_points,
+            deal_value_cents, deal_contact, position, feedback_count,
+            created_by, completed_at, created_at, updated_at
         "#,
     )
     .bind(Uuid::new_v4())
@@ -349,6 +350,7 @@ pub async fn promote_feedback(
     .bind(&build_version)
     .bind(next_position)
     .bind(auth.user_id)
+    .bind(col_is_done)
     .fetch_one(&mut *tx)
     .await?;
 
@@ -406,9 +408,10 @@ pub async fn link_feedback(
     let target_item = sqlx::query_as::<_, Item>(
         r#"
         SELECT
-            id, organization_id, board_id, column_id, item_type, title,
-            description, priority, severity, build_version, position,
-            feedback_count, created_by, created_at, updated_at
+            id, organization_id, board_id, column_id, sprint_id, item_type, title,
+            description, priority, severity, build_version, story_points,
+            deal_value_cents, deal_contact, position, feedback_count,
+            created_by, completed_at, created_at, updated_at
         FROM items
         WHERE id = $1 AND organization_id = $2
         FOR UPDATE
@@ -458,9 +461,10 @@ pub async fn link_feedback(
             updated_at = now()
         WHERE id = $1 AND organization_id = $2
         RETURNING
-            id, organization_id, board_id, column_id, item_type, title,
-            description, priority, severity, build_version, position,
-            feedback_count, created_by, created_at, updated_at
+            id, organization_id, board_id, column_id, sprint_id, item_type, title,
+            description, priority, severity, build_version, story_points,
+            deal_value_cents, deal_contact, position, feedback_count,
+            created_by, completed_at, created_at, updated_at
         "#,
     )
     .bind(target_item.id)
@@ -525,9 +529,10 @@ pub async fn dismiss_feedback(
                     updated_at = now()
                 WHERE id = $1 AND organization_id = $2
                 RETURNING
-                    id, organization_id, board_id, column_id, item_type, title,
-                    description, priority, severity, build_version, position,
-                    feedback_count, created_by, created_at, updated_at
+                    id, organization_id, board_id, column_id, sprint_id, item_type, title,
+                    description, priority, severity, build_version, story_points,
+                    deal_value_cents, deal_contact, position, feedback_count,
+                    created_by, completed_at, created_at, updated_at
                 "#,
             )
             .bind(prev_item_id)
