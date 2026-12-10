@@ -10,7 +10,10 @@ use crate::{
     auth::{ensure_board_access, AuthUser},
     error::{AppError, AppResult},
     models::{FeedbackEntry, Item},
-    notifications::{handle_assignment_transition_tx, AssignmentTransition},
+    notifications::{
+        handle_assignment_transition_tx, mark_team_unassigned_notifications_read_tx,
+        AssignmentTransition,
+    },
     routes::sprints::recalculate_active_sprint_snapshot,
     AppState,
 };
@@ -780,6 +783,18 @@ pub async fn move_item(
         }
     }
 
+    if target_is_done && !source_is_done {
+        if let Some(team_id) = item.assignee_team_id {
+            mark_team_unassigned_notifications_read_tx(
+                &mut tx,
+                auth.organization_id,
+                item_id,
+                team_id,
+            )
+            .await?;
+        }
+    }
+
     let moved = sqlx::query_as::<_, Item>(
         r#"
         SELECT
@@ -874,6 +889,11 @@ pub async fn archive_item(
     .fetch_optional(&mut *tx)
     .await?
     .ok_or_else(|| AppError::NotFound("item not found".to_string()))?;
+
+    if let Some(team_id) = item.assignee_team_id {
+        mark_team_unassigned_notifications_read_tx(&mut tx, auth.organization_id, item.id, team_id)
+            .await?;
+    }
 
     if let Some(sprint_id) = item.sprint_id {
         recalculate_active_sprint_snapshot(&mut tx, auth.organization_id, sprint_id).await?;

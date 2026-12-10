@@ -569,15 +569,58 @@ pub async fn delete_team(
 ) -> AppResult<StatusCode> {
     auth.require_org_admin()?;
 
-    let res = sqlx::query("DELETE FROM teams WHERE id = $1 AND organization_id = $2")
-        .bind(team_id)
-        .bind(auth.organization_id)
-        .execute(&state.db)
-        .await?;
+    let mut tx = state.db.begin().await?;
 
-    if res.rows_affected() == 0 {
+    let team_exists: Option<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM teams WHERE id = $1 AND organization_id = $2 FOR UPDATE",
+    )
+    .bind(team_id)
+    .bind(auth.organization_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+
+    if team_exists.is_none() {
         return Err(AppError::NotFound("team not found".to_string()));
     }
+
+    // Prevent fail-open access: deleting the sole team attached to a restricted board
+    // would cascade-delete its last board_teams row and silently expose the board org-wide.
+    let is_sole_board_team: bool = sqlx::query_scalar(
+        r#"
+        SELECT EXISTS(
+            SELECT 1
+            FROM board_teams bt
+            WHERE bt.team_id = $1
+              AND bt.organization_id = $2
+              AND NOT EXISTS (
+                  SELECT 1
+                  FROM board_teams other
+                  WHERE other.board_id = bt.board_id
+                    AND other.organization_id = bt.organization_id
+                    AND other.team_id <> $1
+              )
+        )
+        "#,
+    )
+    .bind(team_id)
+    .bind(auth.organization_id)
+    .fetch_one(&mut *tx)
+    .await?;
+
+    if is_sole_board_team {
+        return Err(AppError::Conflict(
+            "cannot delete team because it is the only team granting access to a restricted board; update board access settings first"
+                .to_string(),
+        ));
+    }
+
+    sqlx::query("DELETE FROM teams WHERE id = $1 AND organization_id = $2")
+        .bind(team_id)
+        .bind(auth.organization_id)
+        .execute(&mut *tx)
+        .await?;
+
+    tx.commit().await?;
 
     Ok(StatusCode::NO_CONTENT)
 }

@@ -479,3 +479,140 @@ async fn team_leader_autonomy_triage_queue_and_calm_notifications() {
     .await;
     assert_eq!(cross_assign, StatusCode::BAD_REQUEST);
 }
+
+#[tokio::test]
+async fn deleting_sole_board_team_is_blocked_and_archiving_clears_triage_notification() {
+    let app = setup_app().await;
+    let (owner_cookie, owner_id, board_id) = register_tenant(&app, "hardening_owner").await;
+    let (leader_cookie, leader_id) = invite_and_join(&app, &owner_cookie, "hardening_leader").await;
+
+    // Create two teams; lead team_a by leader
+    let (t1_st, _, team_a) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/teams",
+        Some(&owner_cookie),
+        Some(json!({
+            "name": "Restricted Ops",
+            "leader_user_id": leader_id
+        })),
+    )
+    .await;
+    assert_eq!(t1_st, StatusCode::CREATED);
+    let team_a_id = team_a["id"].as_str().unwrap().to_string();
+
+    let (t2_st, _, team_b) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/teams",
+        Some(&owner_cookie),
+        Some(json!({
+            "name": "Backup Ops",
+            "leader_user_id": owner_id
+        })),
+    )
+    .await;
+    assert_eq!(t2_st, StatusCode::CREATED);
+    let team_b_id = team_b["id"].as_str().unwrap().to_string();
+
+    // Restrict board exclusively to team_a
+    let (patch_st, _, _) = send_json(
+        &app,
+        Method::PATCH,
+        &format!("/api/v1/boards/{board_id}"),
+        Some(&owner_cookie),
+        Some(json!({ "allowed_team_ids": [team_a_id] })),
+    )
+    .await;
+    assert_eq!(patch_st, StatusCode::OK);
+
+    // Deleting sole team granting access to a restricted board must return 409 Conflict
+    let (del_blocked, _, _) = send_json(
+        &app,
+        Method::DELETE,
+        &format!("/api/v1/teams/{team_a_id}"),
+        Some(&owner_cookie),
+        None,
+    )
+    .await;
+    assert_eq!(del_blocked, StatusCode::CONFLICT);
+
+    // Create an unassigned item for team_a -> leader gets unread team.task_unassigned notification
+    let (item_st, _, created_item) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/v1/boards/{board_id}/items"),
+        Some(&owner_cookie),
+        Some(json!({
+            "title": "Unclaimed restricted task",
+            "assignee_team_id": team_a_id
+        })),
+    )
+    .await;
+    assert_eq!(item_st, StatusCode::CREATED);
+    let item_id = created_item["id"].as_str().unwrap();
+
+    let (_, _, notifs_before) = send_json(
+        &app,
+        Method::GET,
+        "/api/v1/notifications?unread_only=true",
+        Some(&leader_cookie),
+        None,
+    )
+    .await;
+    let triage_before = notifs_before["notifications"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|n| n["event_type"] == "team.task_unassigned")
+        .count();
+    assert_eq!(triage_before, 1);
+
+    // Archiving that unassigned team item clears the leader's unread team.task_unassigned notification
+    let (arch_st, _, _) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/v1/items/{item_id}/archive"),
+        Some(&owner_cookie),
+        None,
+    )
+    .await;
+    assert_eq!(arch_st, StatusCode::OK);
+
+    let (_, _, notifs_after) = send_json(
+        &app,
+        Method::GET,
+        "/api/v1/notifications?unread_only=true",
+        Some(&leader_cookie),
+        None,
+    )
+    .await;
+    let triage_after = notifs_after["notifications"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|n| n["event_type"] == "team.task_unassigned")
+        .count();
+    assert_eq!(triage_after, 0);
+
+    // Once team_b also has access to the restricted board, deleting team_a succeeds cleanly
+    let (add_b_st, _, _) = send_json(
+        &app,
+        Method::PATCH,
+        &format!("/api/v1/boards/{board_id}"),
+        Some(&owner_cookie),
+        Some(json!({ "allowed_team_ids": [team_a_id, team_b_id] })),
+    )
+    .await;
+    assert_eq!(add_b_st, StatusCode::OK);
+
+    let (del_ok, _, _) = send_json(
+        &app,
+        Method::DELETE,
+        &format!("/api/v1/teams/{team_a_id}"),
+        Some(&owner_cookie),
+        None,
+    )
+    .await;
+    assert_eq!(del_ok, StatusCode::NO_CONTENT);
+}

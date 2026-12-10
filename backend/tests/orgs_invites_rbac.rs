@@ -469,4 +469,96 @@ async fn removing_org_member_cleans_teams_leader_item_assignee_and_session() {
     )
     .await;
     assert_eq!(me_st, StatusCode::UNAUTHORIZED);
+
+    // Second scenario: removing a non-leader member notifies the team's leader about their
+    // newly unassigned open team task.
+    let (_, _, inv2) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/org/invites",
+        Some(&owner_cookie),
+        Some(json!({
+            "email": format!("departing2+{unique}@example.com"),
+            "role": "member"
+        })),
+    )
+    .await;
+    let tok2 = inv2["plaintext_token"].as_str().unwrap().to_string();
+    let (_, _, acc2) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/auth/accept-invite",
+        None,
+        Some(json!({
+            "token": tok2,
+            "display_name": "Departing Teammate",
+            "password": "departing-password-2"
+        })),
+    )
+    .await;
+    let member2_id = acc2["user"]["id"].as_str().unwrap().to_string();
+
+    // Owner leads a team containing member2 and assigns an open item to (team, member2)
+    let (_, _, me_owner) = send_json(
+        &app,
+        Method::GET,
+        "/api/v1/auth/me",
+        Some(&owner_cookie),
+        None,
+    )
+    .await;
+    let owner_id = me_owner["user"]["id"].as_str().unwrap().to_string();
+
+    let (t_st, _, team2) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/teams",
+        Some(&owner_cookie),
+        Some(json!({ "name": "Art Squad", "leader_user_id": owner_id })),
+    )
+    .await;
+    assert_eq!(t_st, StatusCode::CREATED);
+    let team2_id = team2["id"].as_str().unwrap().to_string();
+
+    let (item2_st, _, _) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/v1/boards/{board_id}/items"),
+        Some(&owner_cookie),
+        Some(json!({
+            "title": "Handoff shader bug",
+            "assignee_team_id": team2_id,
+            "assignee_user_id": member2_id
+        })),
+    )
+    .await;
+    assert_eq!(item2_st, StatusCode::CREATED);
+
+    let (del2_st, _, _) = send_json(
+        &app,
+        Method::DELETE,
+        &format!("/api/v1/org/members/{member2_id}"),
+        Some(&owner_cookie),
+        None,
+    )
+    .await;
+    assert_eq!(del2_st, StatusCode::NO_CONTENT);
+
+    let (_, _, owner_notifs) = send_json(
+        &app,
+        Method::GET,
+        "/api/v1/notifications?unread_only=true",
+        Some(&owner_cookie),
+        None,
+    )
+    .await;
+    let has_triage_alert = owner_notifs["notifications"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|n| n["event_type"] == "team.task_unassigned" && n["team_id"] == team2_id);
+    assert!(
+        has_triage_alert,
+        "team leader must be notified when a removed member leaves a team task unassigned"
+    );
 }

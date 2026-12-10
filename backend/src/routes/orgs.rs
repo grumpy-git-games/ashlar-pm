@@ -23,6 +23,7 @@ use crate::{
         OrgMember, OrganizationEvent, OrganizationInvite, OrganizationMembership,
         OrganizationSummary, UserSummary,
     },
+    notifications::{handle_assignment_transition_tx, AssignmentTransition},
     routes::auth::AuthResponse,
     AppState,
 };
@@ -95,6 +96,16 @@ struct ActiveSessionUserRow {
     email: String,
     display_name: String,
     created_at: DateTime<Utc>,
+}
+
+#[derive(FromRow)]
+struct UnassignedTeamItemRow {
+    id: Uuid,
+    board_id: Uuid,
+    title: String,
+    assignee_team_id: Option<Uuid>,
+    archived_at: Option<DateTime<Utc>>,
+    is_done_column: bool,
 }
 
 pub fn generate_invite_token() -> String {
@@ -358,17 +369,52 @@ pub async fn remove_member(
     .execute(&mut *tx)
     .await?;
 
-    sqlx::query(
+    let unassigned_items = sqlx::query_as::<_, UnassignedTeamItemRow>(
         r#"
-        UPDATE items
+        UPDATE items i
         SET assignee_user_id = NULL, updated_at = now()
-        WHERE organization_id = $1 AND assignee_user_id = $2
+        FROM columns c
+        WHERE i.organization_id = $1
+          AND i.assignee_user_id = $2
+          AND c.id = i.column_id
+          AND c.organization_id = i.organization_id
+        RETURNING
+            i.id,
+            i.board_id,
+            i.title,
+            i.assignee_team_id,
+            i.archived_at,
+            c.is_done_column
         "#,
     )
     .bind(auth.organization_id)
     .bind(target_user_id)
-    .execute(&mut *tx)
+    .fetch_all(&mut *tx)
     .await?;
+
+    for item in unassigned_items {
+        if let Some(team_id) = item.assignee_team_id {
+            if item.archived_at.is_none() && !item.is_done_column {
+                handle_assignment_transition_tx(
+                    &mut tx,
+                    state.notification_sink.as_ref(),
+                    AssignmentTransition {
+                        organization_id: auth.organization_id,
+                        board_id: item.board_id,
+                        item_id: item.id,
+                        item_title: &item.title,
+                        actor_user_id: auth.user_id,
+                        actor_display_name: &auth.display_name,
+                        prev_team_id: Some(team_id),
+                        prev_user_id: Some(target_user_id),
+                        next_team_id: Some(team_id),
+                        next_user_id: None,
+                    },
+                )
+                .await?;
+            }
+        }
+    }
 
     sqlx::query("DELETE FROM sessions WHERE user_id = $1 AND active_organization_id = $2")
         .bind(target_user_id)
