@@ -14,7 +14,7 @@ import { ItemModal, type ItemFormValues } from './components/ItemModal';
 import { ReleaseNotesModal } from './components/ReleaseNotesModal';
 import { SprintManagerModal } from './components/SprintManagerModal';
 import { TeamTriageDrawer } from './components/TeamTriageDrawer';
-import { TopBar } from './components/TopBar';
+import { TopBar, type CreateBoardInput } from './components/TopBar';
 import { TriageDrawer } from './components/TriageDrawer';
 import {
   WorkspaceSettingsModal,
@@ -25,10 +25,12 @@ import { useTheme } from './hooks/useTheme';
 import type {
   AuthResponse,
   Board,
+  BoardCategory,
   BoardStateResponse,
   BurndownResponse,
   Item,
   NotificationRecord,
+  OrganizationItemType,
   OrganizationMembership,
   OrgMember,
   Sprint,
@@ -100,6 +102,8 @@ export default function App() {
   const [orgs, setOrgs] = useState<OrganizationMembership[]>([]);
   const [orgMembers, setOrgMembers] = useState<OrgMember[]>([]);
   const [teams, setTeams] = useState<TeamWithMembers[]>([]);
+  const [boardCategories, setBoardCategories] = useState<BoardCategory[]>([]);
+  const [orgItemTypes, setOrgItemTypes] = useState<OrganizationItemType[]>([]);
   const [notifications, setNotifications] = useState<NotificationRecord[]>([]);
   const [unreadNotifications, setUnreadNotifications] = useState(0);
 
@@ -134,15 +138,20 @@ export default function App() {
   const isDemoMode = Boolean(auth?.demo_mode) || auth?.user.email === DEMO_USER_EMAIL;
 
   const loadOrgContext = useCallback(async () => {
-    const [orgList, memberList, teamList, notifRes] = await Promise.all([
-      api.listOrgs(),
-      api.listOrgMembers(),
-      api.listTeams(),
-      api.listNotifications(false),
-    ]);
+    const [orgList, memberList, teamList, catList, typeList, notifRes] =
+      await Promise.all([
+        api.listOrgs(),
+        api.listOrgMembers(),
+        api.listTeams(),
+        api.listBoardCategories(),
+        api.listItemTypes(),
+        api.listNotifications(false),
+      ]);
     setOrgs(orgList);
     setOrgMembers(memberList);
     setTeams(teamList);
+    setBoardCategories(catList);
+    setOrgItemTypes(typeList);
     setNotifications(notifRes.notifications);
     setUnreadNotifications(notifRes.unread_count);
   }, []);
@@ -200,10 +209,12 @@ export default function App() {
 
   const refreshActiveBoard = useCallback(async () => {
     if (!activeBoardId) return;
-    const [state, sprintList] = await Promise.all([
+    const [boardList, state, sprintList] = await Promise.all([
+      api.listBoards(),
       api.getBoardState(activeBoardId, filters.includeArchived),
       api.listSprints(activeBoardId),
     ]);
+    setBoards(boardList);
     setBoardState(state);
     setSprints(sprintList);
     const chartSprintId =
@@ -228,17 +239,29 @@ export default function App() {
       preferredBoardId?: string,
       sessionOverride?: { userId: string; role: string }
     ) => {
-      const [list, orgList, memberList, teamList, notifRes] = await Promise.all([
+      const [
+        list,
+        orgList,
+        memberList,
+        teamList,
+        catList,
+        typeList,
+        notifRes,
+      ] = await Promise.all([
         api.listBoards(),
         api.listOrgs(),
         api.listOrgMembers(),
         api.listTeams(),
+        api.listBoardCategories(),
+        api.listItemTypes(),
         api.listNotifications(false),
       ]);
       setBoards(list);
       setOrgs(orgList);
       setOrgMembers(memberList);
       setTeams(teamList);
+      setBoardCategories(catList);
+      setOrgItemTypes(typeList);
       setNotifications(notifRes.notifications);
       setUnreadNotifications(notifRes.unread_count);
 
@@ -412,6 +435,10 @@ export default function App() {
         if (!assignedToMe && !assignedToMyTeam) return false;
       }
       if (filters.itemType && item.item_type !== filters.itemType) return false;
+      if (filters.subtaskMode === 'top_level' && item.parent_item_id !== null)
+        return false;
+      if (filters.subtaskMode === 'subtasks' && item.parent_item_id === null)
+        return false;
       if (filters.priority && item.priority !== filters.priority) return false;
       if (filters.severity && item.severity !== filters.severity) return false;
       if (filters.teamId && item.assignee_team_id !== filters.teamId)
@@ -431,8 +458,11 @@ export default function App() {
         return false;
       }
       if (searchLower) {
+        const cfText = Object.values(item.custom_fields ?? {})
+          .map((v) => String(v ?? ''))
+          .join(' ');
         const hay =
-          `${item.title} ${item.description ?? ''} ${item.deal_contact ?? ''} ${item.build_version ?? ''}`.toLowerCase();
+          `${item.title} ${item.description ?? ''} ${item.deal_contact ?? ''} ${item.build_version ?? ''} ${cfText}`.toLowerCase();
         if (!hay.includes(searchLower)) return false;
       }
       return true;
@@ -461,6 +491,8 @@ export default function App() {
     setOrgs([]);
     setOrgMembers([]);
     setTeams([]);
+    setBoardCategories([]);
+    setOrgItemTypes([]);
     setNotifications([]);
     setUnreadNotifications(0);
     setBoards([]);
@@ -520,21 +552,15 @@ export default function App() {
     }
   }
 
-  async function handleUpdateAllowedTeams(teamIds: string[]) {
-    if (!activeBoardId) return;
-    const updated = await api.updateBoard(activeBoardId, {
-      allowed_team_ids: teamIds,
-    });
-    setBoardState((prev) => (prev ? { ...prev, board: updated } : prev));
-    setBoards((prev) => prev.map((b) => (b.id === updated.id ? updated : b)));
-  }
-
   async function handleResetDemo() {
     setResettingDemo(true);
     setError(null);
     try {
       await api.resetDemoData();
-      await loadWorkspace(undefined, auth ? { userId: auth.user.id, role: auth.role } : undefined);
+      await loadWorkspace(
+        undefined,
+        auth ? { userId: auth.user.id, role: auth.role } : undefined
+      );
     } catch (err) {
       setError(
         err instanceof ApiError ? err.message : 'Failed to reset demo workspace'
@@ -585,8 +611,8 @@ export default function App() {
     await loadBurndownForSprint(chartTarget);
   }
 
-  async function handleCreateBoard(name: string) {
-    const created = await api.createBoard({ name });
+  async function handleCreateBoard(payload: CreateBoardInput) {
+    const created = await api.createBoard(payload);
     await loadWorkspace(created.id);
   }
 
@@ -640,6 +666,7 @@ export default function App() {
     if (editingItem) {
       await api.updateItem(editingItem.id, {
         sprint_id: values.sprint_id,
+        parent_item_id: values.parent_item_id,
         assignee_user_id: values.assignee_user_id,
         assignee_team_id: values.assignee_team_id,
         item_type: values.item_type,
@@ -651,11 +678,14 @@ export default function App() {
         story_points: values.story_points,
         deal_value_cents: values.deal_value_cents,
         deal_contact: values.deal_contact || null,
+        due_date: values.due_date,
+        custom_fields: values.custom_fields,
       });
     } else {
       await api.createItem(activeBoardId, {
         column_id: values.column_id || undefined,
         sprint_id: values.sprint_id,
+        parent_item_id: values.parent_item_id,
         assignee_user_id: values.assignee_user_id,
         assignee_team_id: values.assignee_team_id,
         item_type: values.item_type,
@@ -667,6 +697,8 @@ export default function App() {
         story_points: values.story_points,
         deal_value_cents: values.deal_value_cents,
         deal_contact: values.deal_contact || undefined,
+        due_date: values.due_date,
+        custom_fields: values.custom_fields,
       });
     }
     await refreshActiveBoard();
@@ -758,6 +790,9 @@ export default function App() {
         auth={auth}
         orgs={orgs}
         boards={boards}
+        categories={boardCategories}
+        teams={teams}
+        orgItemTypes={orgItemTypes}
         activeBoard={boardState?.board ?? null}
         untriagedCount={boardState?.untriaged_feedback_count ?? 0}
         teamTriageCount={totalTeamTriageCount}
@@ -798,6 +833,7 @@ export default function App() {
         <>
           <BoardHeader
             boardState={boardState}
+            categories={boardCategories}
             sprints={sprints}
             teams={teams}
             selectedSprintId={selectedSprintId}
@@ -813,6 +849,7 @@ export default function App() {
           />
           <BoardFilterBar
             filters={filters}
+            itemTypes={boardState.item_types ?? orgItemTypes}
             teams={teams}
             userTeamNames={userTeamNames}
             members={orgMembers}
@@ -822,6 +859,7 @@ export default function App() {
           />
           <BoardView
             boardState={filteredBoardState}
+            allBoardItems={boardState.items}
             memberNameById={memberNameById}
             teamNameById={teamNameById}
             onMoveItem={handleMoveItem}
@@ -845,7 +883,12 @@ export default function App() {
 
       <ItemModal
         open={itemModalOpen}
+        boardId={activeBoardId ?? ''}
         columns={boardState?.columns ?? []}
+        boardItems={boardState?.items ?? []}
+        itemTypes={boardState?.item_types ?? orgItemTypes}
+        customFields={boardState?.custom_fields ?? []}
+        defaultItemType={boardState?.board.default_item_type}
         sprints={sprints}
         members={orgMembers}
         teams={teams}
@@ -855,10 +898,15 @@ export default function App() {
         initialColumnId={modalColumnId}
         editingItem={editingItem}
         onClose={() => setItemModalOpen(false)}
+        onSelectItem={(item) => {
+          setEditingItem(item);
+          setModalColumnId(item.column_id);
+          setItemModalOpen(true);
+        }}
         onSubmit={handleSubmitItem}
         onArchiveToggle={handleArchiveToggle}
         onDeleteItem={handleDeleteItem}
-        onCommentMutated={loadOrgContext}
+        onMutated={refreshActiveBoard}
       />
 
       <TeamTriageDrawer
@@ -877,6 +925,8 @@ export default function App() {
         orgs={orgs}
         members={orgMembers}
         teams={teams}
+        categories={boardCategories}
+        itemTypes={orgItemTypes}
         onClose={() => setWorkspaceSettingsOpen(false)}
         onSwitchOrg={handleSwitchOrg}
         onRefreshOrgData={refreshActiveBoard}
@@ -927,12 +977,16 @@ export default function App() {
             open={boardSettingsOpen}
             board={boardState.board}
             columns={boardState.columns}
+            customFields={boardState.custom_fields ?? []}
+            categories={boardCategories}
+            orgItemTypes={orgItemTypes}
             teams={teams}
+            members={orgMembers}
+            currentUserId={auth.user.id}
             userRole={auth.role}
             togglingGamification={togglingGamification}
             onToggleGamification={handleToggleGamification}
-            onUpdateAllowedTeams={handleUpdateAllowedTeams}
-            onColumnsChanged={refreshActiveBoard}
+            onBoardUpdated={refreshActiveBoard}
             onClose={() => setBoardSettingsOpen(false)}
           />
 

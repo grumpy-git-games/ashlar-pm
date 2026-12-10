@@ -21,7 +21,7 @@ Ensure `fix/m3-hardening` is merged to `main`, then create branch `feat/mileston
   - Extend `"Ashlar Demo Studio"` (`SEED_DEMO_DATA=true`) with board categories, custom HR types (`candidate`, `onboarding`, `policy`), the `"People & HR"` department team (led by `hr.lead@ashlar.demo`), a restricted `"HR — Hiring & Onboarding"` board with custom fields and an onboarding parent card with assigned subtasks, plus a Game Dev milestone parent card with linked subtasks.
   - Add integration tests covering hierarchy cycle rejection, co-manager roster autonomy, department lead board customization, and demo HR privacy across personas.
 
-- [ ] **Slice 4: Frontend Board Categories, Custom Types/Fields, Starter Templates & Department UI**
+- [x] **Slice 4: Frontend Board Categories, Custom Types/Fields, Starter Templates & Department UI**
   - Upgrade `TopBar` board switcher to group/filter boards by flexible **Board Category**, and upgrade the Create Board modal with one-click starter presets (*Software / Game Dev*, *HR Recruiting*, *HR Onboarding*, *Business Dev*, *Blank Custom*) plus category & visibility selection.
   - Add **Categories** & **Item Types** editors in `WorkspaceSettingsModal` (custom labels, accessible colors, icons, feature toggles), and upgrade **Teams** UI to show department kind, parent hierarchy, member role titles, and roster co-manager toggle.
   - Add **Custom Fields**, **Allowed Item Types**, and **Confidential Access (Teams + Named Members)** controls in `BoardSettingsModal`.

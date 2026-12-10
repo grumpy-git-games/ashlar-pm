@@ -1,12 +1,15 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Bell,
   Building2,
   Check,
   Copy,
   Crown,
+  FolderKanban,
   Link2,
   Plus,
+  Shield,
+  Tag,
   Trash2,
   UserMinus,
   UserPlus,
@@ -15,17 +18,34 @@ import {
 } from 'lucide-react';
 import { api, ApiError } from '../api';
 import type {
+  AccentColor,
   AuthResponse,
+  BoardCategory,
+  ItemTypeIconName,
   NotificationEventType,
   NotificationPreference,
   OrganizationInvite,
+  OrganizationItemType,
   OrganizationMembership,
   OrgMember,
   OrgRole,
   TeamWithMembers,
 } from '../types';
+import {
+  ACCENT_COLORS,
+  getAccentBadgeClass,
+  getAccentDotClass,
+  getItemTypeIcon,
+  ITEM_TYPE_ICON_OPTIONS,
+} from '../utils/itemMeta';
 
-export type WorkspaceTab = 'members' | 'invites' | 'teams' | 'notifications';
+export type WorkspaceTab =
+  | 'members'
+  | 'invites'
+  | 'teams'
+  | 'categories'
+  | 'item_types'
+  | 'notifications';
 
 interface WorkspaceSettingsModalProps {
   open: boolean;
@@ -34,6 +54,8 @@ interface WorkspaceSettingsModalProps {
   orgs: OrganizationMembership[];
   members: OrgMember[];
   teams: TeamWithMembers[];
+  categories: BoardCategory[];
+  itemTypes: OrganizationItemType[];
   onClose: () => void;
   onSwitchOrg: (orgId: string) => Promise<void>;
   onRefreshOrgData: () => Promise<void>;
@@ -49,7 +71,7 @@ const EVENT_DESCRIPTIONS: Record<
   },
   'item.assigned': {
     label: 'Card Assigned to You',
-    desc: 'Notify when another teammate assigns a task, bug, or deal directly to you.',
+    desc: 'Notify when another teammate assigns a card directly to you.',
   },
   'team.leader_assigned': {
     label: 'Team Leader Designated',
@@ -68,6 +90,8 @@ export function WorkspaceSettingsModal({
   orgs,
   members,
   teams,
+  categories,
+  itemTypes,
   onClose,
   onSwitchOrg,
   onRefreshOrgData,
@@ -83,18 +107,50 @@ export function WorkspaceSettingsModal({
   const [createdInviteUrl, setCreatedInviteUrl] = useState<string | null>(null);
   const [copiedInvite, setCopiedInvite] = useState(false);
 
-  // Teams state
+  // Teams & department hierarchy state
   const [newTeamName, setNewTeamName] = useState('');
+  const [newTeamType, setNewTeamType] = useState('Department');
+  const [newTeamParentId, setNewTeamParentId] = useState('');
   const [newTeamDesc, setNewTeamDesc] = useState('');
   const [newTeamLeader, setNewTeamLeader] = useState('');
   const [addMemberSelection, setAddMemberSelection] = useState<
     Record<string, string>
   >({});
+  const [addMemberRoleInput, setAddMemberRoleInput] = useState<
+    Record<string, string>
+  >({});
+  const [memberRoleDrafts, setMemberRoleDrafts] = useState<
+    Record<string, string>
+  >({});
+
+  // Categories state
+  const [newCatName, setNewCatName] = useState('');
+  const [newCatColor, setNewCatColor] = useState<AccentColor>('sky');
+  const [catNameDrafts, setCatNameDrafts] = useState<Record<string, string>>(
+    {}
+  );
+
+  // Item types state
+  const [newTypeSlug, setNewTypeSlug] = useState('');
+  const [newTypeLabel, setNewTypeLabel] = useState('');
+  const [newTypeColor, setNewTypeColor] = useState<AccentColor>('emerald');
+  const [newTypeIcon, setNewTypeIcon] =
+    useState<ItemTypeIconName>('user-plus');
+  const [newTypeBugFields, setNewTypeBugFields] = useState(false);
+  const [newTypeStoryPoints, setNewTypeStoryPoints] = useState(false);
+  const [newTypeDealFields, setNewTypeDealFields] = useState(false);
+  const [newTypeDueDate, setNewTypeDueDate] = useState(true);
+  const [newTypeContactLabel, setNewTypeContactLabel] = useState('');
 
   // Notification preferences state
   const [prefs, setPrefs] = useState<NotificationPreference[]>([]);
 
   const isOrgAdmin = auth.role === 'owner' || auth.role === 'admin';
+
+  const teamNameById = useMemo(
+    () => new Map(teams.map((t) => [t.id, t.name])),
+    [teams]
+  );
 
   useEffect(() => {
     if (open) {
@@ -103,6 +159,24 @@ export function WorkspaceSettingsModal({
       setCreatedInviteUrl(null);
     }
   }, [open, initialTab]);
+
+  useEffect(() => {
+    const drafts: Record<string, string> = {};
+    for (const c of categories) {
+      drafts[c.id] = c.name;
+    }
+    setCatNameDrafts(drafts);
+  }, [categories]);
+
+  useEffect(() => {
+    const drafts: Record<string, string> = {};
+    for (const t of teams) {
+      for (const m of t.members) {
+        drafts[`${t.id}:${m.user_id}`] = m.team_role;
+      }
+    }
+    setMemberRoleDrafts(drafts);
+  }, [teams]);
 
   const loadInvites = useCallback(async () => {
     if (!isOrgAdmin) return;
@@ -207,9 +281,13 @@ export function WorkspaceSettingsModal({
       await api.createTeam({
         name: newTeamName.trim(),
         description: newTeamDesc.trim() || undefined,
+        team_type: newTeamType.trim() || 'team',
+        parent_team_id: newTeamParentId || null,
         leader_user_id: newTeamLeader || null,
       });
       setNewTeamName('');
+      setNewTeamType('Department');
+      setNewTeamParentId('');
       setNewTeamDesc('');
       setNewTeamLeader('');
       await onRefreshOrgData();
@@ -220,18 +298,17 @@ export function WorkspaceSettingsModal({
     }
   }
 
-  async function handleSetLeader(teamId: string, leaderUserId: string) {
+  async function handleUpdateTeam(
+    teamId: string,
+    patch: Parameters<typeof api.updateTeam>[1]
+  ) {
     setBusy(true);
     setError(null);
     try {
-      await api.updateTeam(teamId, {
-        leader_user_id: leaderUserId || null,
-      });
+      await api.updateTeam(teamId, patch);
       await onRefreshOrgData();
     } catch (err) {
-      setError(
-        err instanceof ApiError ? err.message : 'Failed to update team leader'
-      );
+      setError(err instanceof ApiError ? err.message : 'Failed to update team');
     } finally {
       setBusy(false);
     }
@@ -253,15 +330,38 @@ export function WorkspaceSettingsModal({
   async function handleAddTeamMember(teamId: string) {
     const userId = addMemberSelection[teamId];
     if (!userId) return;
+    const roleTitle = (addMemberRoleInput[teamId] ?? '').trim();
     setBusy(true);
     setError(null);
     try {
-      await api.addTeamMember(teamId, userId);
+      await api.addTeamMember(teamId, userId, {
+        team_role: roleTitle || undefined,
+      });
       setAddMemberSelection((prev) => ({ ...prev, [teamId]: '' }));
+      setAddMemberRoleInput((prev) => ({ ...prev, [teamId]: '' }));
       await onRefreshOrgData();
     } catch (err) {
       setError(
         err instanceof ApiError ? err.message : 'Failed to add team member'
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleUpdateTeamMember(
+    teamId: string,
+    userId: string,
+    patch: { team_role?: string; can_manage_roster?: boolean }
+  ) {
+    setBusy(true);
+    setError(null);
+    try {
+      await api.updateTeamMember(teamId, userId, patch);
+      await onRefreshOrgData();
+    } catch (err) {
+      setError(
+        err instanceof ApiError ? err.message : 'Failed to update team member'
       );
     } finally {
       setBusy(false);
@@ -277,6 +377,139 @@ export function WorkspaceSettingsModal({
     } catch (err) {
       setError(
         err instanceof ApiError ? err.message : 'Failed to remove team member'
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleCreateCategory(e: React.FormEvent) {
+    e.preventDefault();
+    if (!newCatName.trim()) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await api.createBoardCategory({
+        name: newCatName.trim(),
+        color: newCatColor,
+      });
+      setNewCatName('');
+      await onRefreshOrgData();
+    } catch (err) {
+      setError(
+        err instanceof ApiError ? err.message : 'Failed to create category'
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleUpdateCategory(
+    catId: string,
+    patch: { name?: string; color?: AccentColor }
+  ) {
+    setBusy(true);
+    setError(null);
+    try {
+      await api.updateBoardCategory(catId, patch);
+      await onRefreshOrgData();
+    } catch (err) {
+      setError(
+        err instanceof ApiError ? err.message : 'Failed to update category'
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleDeleteCategory(catId: string) {
+    setBusy(true);
+    setError(null);
+    try {
+      await api.deleteBoardCategory(catId);
+      await onRefreshOrgData();
+    } catch (err) {
+      setError(
+        err instanceof ApiError ? err.message : 'Failed to delete category'
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleCreateItemType(e: React.FormEvent) {
+    e.preventDefault();
+    const label = newTypeLabel.trim();
+    const slug = (
+      newTypeSlug.trim() ||
+      label
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '_')
+        .replace(/^[^a-z0-9]+/, '')
+        .replace(/_+$/, '')
+    ).slice(0, 32);
+    if (!label || !slug) {
+      setError('Card type label and lowercase slug are required');
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      await api.createItemType({
+        slug,
+        label,
+        color: newTypeColor,
+        icon: newTypeIcon,
+        show_bug_fields: newTypeBugFields,
+        show_story_points: newTypeStoryPoints,
+        show_deal_fields: newTypeDealFields,
+        show_due_date: newTypeDueDate,
+        contact_field_label: newTypeContactLabel.trim() || undefined,
+      });
+      setNewTypeSlug('');
+      setNewTypeLabel('');
+      setNewTypeContactLabel('');
+      await onRefreshOrgData();
+    } catch (err) {
+      setError(
+        err instanceof ApiError ? err.message : 'Failed to create item type'
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleToggleItemTypeFlag(
+    it: OrganizationItemType,
+    flag:
+      | 'show_bug_fields'
+      | 'show_story_points'
+      | 'show_deal_fields'
+      | 'show_due_date'
+  ) {
+    setBusy(true);
+    setError(null);
+    try {
+      await api.updateItemType(it.id, { [flag]: !it[flag] });
+      await onRefreshOrgData();
+    } catch (err) {
+      setError(
+        err instanceof ApiError ? err.message : 'Failed to update item type'
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleDeleteItemType(typeId: string) {
+    setBusy(true);
+    setError(null);
+    try {
+      await api.deleteItemType(typeId);
+      await onRefreshOrgData();
+    } catch (err) {
+      setError(
+        err instanceof ApiError ? err.message : 'Failed to delete item type'
       );
     } finally {
       setBusy(false);
@@ -317,14 +550,23 @@ export function WorkspaceSettingsModal({
     }
   }
 
+  const tabs: { id: WorkspaceTab; label: string; icon: typeof Building2 }[] = [
+    { id: 'members', label: 'Org & Members', icon: Building2 },
+    ...(isOrgAdmin ? [{ id: 'invites' as WorkspaceTab, label: 'Invites', icon: Link2 }] : []),
+    { id: 'teams', label: 'Teams', icon: Users },
+    { id: 'categories', label: 'Categories', icon: FolderKanban },
+    { id: 'item_types', label: 'Card Types', icon: Tag },
+    { id: 'notifications', label: 'Notifications', icon: Bell },
+  ];
+
   return (
     <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/55 p-4">
-      <div className="w-full max-w-2xl max-h-[90vh] flex flex-col rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#2A323D] shadow-xl overflow-hidden">
+      <div className="w-full max-w-3xl max-h-[90vh] flex flex-col rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#2A323D] shadow-xl overflow-hidden">
         <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-700 px-6 py-4">
           <div className="flex items-center gap-2">
             <Building2 className="h-4 w-4 text-[#C59B27] dark:text-[#D4AF37]" />
             <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
-              Workspace &amp; Teams — {auth.organization.name}
+              Workspace Settings — {auth.organization.name}
             </h2>
           </div>
           <button
@@ -337,17 +579,8 @@ export function WorkspaceSettingsModal({
         </div>
 
         {/* Tabs */}
-        <div className="flex items-center gap-1 border-b border-slate-200 dark:border-slate-700 px-6 pt-2 bg-[#F8F9FA] dark:bg-[#232A33]">
-          {(
-            [
-              { id: 'members' as WorkspaceTab, label: 'Org & Members', icon: Building2 },
-              ...(isOrgAdmin
-                ? [{ id: 'invites' as WorkspaceTab, label: 'Invites', icon: Link2 }]
-                : []),
-              { id: 'teams' as WorkspaceTab, label: 'Teams', icon: Users },
-              { id: 'notifications' as WorkspaceTab, label: 'Notifications', icon: Bell },
-            ]
-          ).map(({ id, label, icon: Icon }) => (
+        <div className="flex items-center gap-1 overflow-x-auto border-b border-slate-200 dark:border-slate-700 px-6 pt-2 bg-[#F8F9FA] dark:bg-[#232A33]">
+          {tabs.map(({ id, label, icon: Icon }) => (
             <button
               key={id}
               type="button"
@@ -355,7 +588,7 @@ export function WorkspaceSettingsModal({
                 setTab(id);
                 setError(null);
               }}
-              className={`inline-flex items-center gap-1.5 border-b-2 px-3 py-2 text-xs font-medium transition-colors ${
+              className={`inline-flex shrink-0 items-center gap-1.5 border-b-2 px-3 py-2 text-xs font-medium transition-colors ${
                 tab === id
                   ? 'border-[#C59B27] dark:border-[#D4AF37] text-[#8c6b12] dark:text-[#D4AF37]'
                   : 'border-transparent text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
@@ -399,9 +632,9 @@ export function WorkspaceSettingsModal({
               <div>
                 <div className="mb-3 rounded-lg border border-slate-200/90 dark:border-slate-700/80 bg-[#F8F9FA] dark:bg-[#1E242B] px-3.5 py-2.5 text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
                   <strong className="text-slate-800 dark:text-slate-100">Role guide:</strong>{' '}
-                  <span className="font-semibold text-[#8c6b12] dark:text-[#D4AF37]">Owner</span> (full control &amp; ownership) ·{' '}
-                  <span className="font-semibold text-sky-700 dark:text-sky-300">Admin</span> (invites, teams, custom columns &amp; intake tokens) ·{' '}
-                  <span className="font-semibold text-slate-700 dark:text-slate-200">Member</span> (boards, cards, comments &amp; own-team roster if designated Team Leader).
+                  <span className="font-semibold text-[#8c6b12] dark:text-[#D4AF37]">Owner</span> (full control &amp; break-glass recovery) ·{' '}
+                  <span className="font-semibold text-sky-700 dark:text-sky-300">Admin</span> (invites, teams, categories, types &amp; accessible boards — cannot view confidential boards they are not a member of) ·{' '}
+                  <span className="font-semibold text-slate-700 dark:text-slate-200">Member</span> (boards &amp; cards, plus roster/board customization for restricted boards they lead or co-manage).
                 </div>
                 <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-400 mb-2">
                   Members ({members.length})
@@ -605,7 +838,7 @@ export function WorkspaceSettingsModal({
             </div>
           )}
 
-          {/* TAB 3: Teams & Leaders */}
+          {/* TAB 3: Teams, Departments, Hierarchy & Co-Managers */}
           {tab === 'teams' && (
             <div className="space-y-5">
               {isOrgAdmin && (
@@ -614,46 +847,68 @@ export function WorkspaceSettingsModal({
                   className="rounded-lg border border-slate-200 dark:border-slate-700 bg-[#F8F9FA] dark:bg-[#1E242B] p-4 space-y-3"
                 >
                   <p className="text-xs font-semibold text-slate-900 dark:text-slate-100">
-                    Create Team
+                    Create Department or Team
                   </p>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                     <input
                       type="text"
                       required
                       value={newTeamName}
                       onChange={(e) => setNewTeamName(e.target.value)}
-                      placeholder="Gameplay Engineering"
+                      placeholder="People & HR"
+                      className="rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-[#2A323D] px-3 py-1.5 text-xs text-slate-900 dark:text-slate-100 focus:border-[#C59B27] focus:outline-none"
+                    />
+                    <input
+                      type="text"
+                      maxLength={40}
+                      value={newTeamType}
+                      onChange={(e) => setNewTeamType(e.target.value)}
+                      placeholder="Kind (Department, Squad…)"
                       className="rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-[#2A323D] px-3 py-1.5 text-xs text-slate-900 dark:text-slate-100 focus:border-[#C59B27] focus:outline-none"
                     />
                     <select
-                      value={newTeamLeader}
-                      onChange={(e) => setNewTeamLeader(e.target.value)}
+                      value={newTeamParentId}
+                      onChange={(e) => setNewTeamParentId(e.target.value)}
                       className="rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-[#2A323D] px-2.5 py-1.5 text-xs text-slate-900 dark:text-slate-100 focus:border-[#C59B27] focus:outline-none"
                     >
-                      <option value="">No designated leader</option>
-                      {members.map((m) => (
-                        <option key={m.user_id} value={m.user_id}>
-                          Leader: {m.display_name}
+                      <option value="">Top-level (no parent)</option>
+                      {teams.map((t) => (
+                        <option key={t.id} value={t.id}>
+                          Under: {t.name}
                         </option>
                       ))}
                     </select>
                   </div>
-                  <div className="flex gap-2">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                     <input
                       type="text"
                       value={newTeamDesc}
                       onChange={(e) => setNewTeamDesc(e.target.value)}
                       placeholder="Short description (optional)"
-                      className="flex-1 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-[#2A323D] px-3 py-1.5 text-xs text-slate-900 dark:text-slate-100 focus:border-[#C59B27] focus:outline-none"
+                      className="rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-[#2A323D] px-3 py-1.5 text-xs text-slate-900 dark:text-slate-100 focus:border-[#C59B27] focus:outline-none"
                     />
-                    <button
-                      type="submit"
-                      disabled={busy}
-                      className="inline-flex items-center gap-1 rounded-lg bg-[#C59B27] hover:bg-[#b58d20] dark:bg-[#D4AF37] dark:hover:bg-[#c5a028] px-3 py-1.5 text-xs font-semibold text-slate-950 disabled:opacity-60"
-                    >
-                      <Plus className="h-3.5 w-3.5" />
-                      Add Team
-                    </button>
+                    <div className="flex gap-2">
+                      <select
+                        value={newTeamLeader}
+                        onChange={(e) => setNewTeamLeader(e.target.value)}
+                        className="flex-1 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-[#2A323D] px-2.5 py-1.5 text-xs text-slate-900 dark:text-slate-100 focus:border-[#C59B27] focus:outline-none"
+                      >
+                        <option value="">No designated leader</option>
+                        {members.map((m) => (
+                          <option key={m.user_id} value={m.user_id}>
+                            Leader: {m.display_name}
+                          </option>
+                        ))}
+                      </select>
+                      <button
+                        type="submit"
+                        disabled={busy}
+                        className="inline-flex items-center gap-1 rounded-lg bg-[#C59B27] hover:bg-[#b58d20] dark:bg-[#D4AF37] dark:hover:bg-[#c5a028] px-3 py-1.5 text-xs font-semibold text-slate-950 disabled:opacity-60"
+                      >
+                        <Plus className="h-3.5 w-3.5" />
+                        Add
+                      </button>
+                    </div>
                   </div>
                 </form>
               )}
@@ -665,12 +920,22 @@ export function WorkspaceSettingsModal({
                   </p>
                 ) : (
                   teams.map((team) => {
+                    const isLeader = team.leader_user_id === auth.user.id;
+                    const isCoManager = team.members.some(
+                      (m) => m.user_id === auth.user.id && m.can_manage_roster
+                    );
                     const canManageRoster =
-                      isOrgAdmin || team.leader_user_id === auth.user.id;
-                    const memberIds = new Set(team.members.map((m) => m.user_id));
+                      isOrgAdmin || isLeader || isCoManager;
+                    const canEditRoles = isOrgAdmin || isLeader;
+                    const memberIds = new Set(
+                      team.members.map((m) => m.user_id)
+                    );
                     const availableToAdd = members.filter(
                       (m) => !memberIds.has(m.user_id)
                     );
+                    const parentName = team.parent_team_id
+                      ? teamNameById.get(team.parent_team_id)
+                      : null;
 
                     return (
                       <div
@@ -679,10 +944,18 @@ export function WorkspaceSettingsModal({
                       >
                         <div className="flex flex-wrap items-start justify-between gap-2">
                           <div>
-                            <div className="flex items-center gap-2">
+                            <div className="flex flex-wrap items-center gap-2">
                               <h4 className="text-xs font-semibold text-slate-900 dark:text-slate-100">
                                 {team.name}
                               </h4>
+                              <span className="rounded-full border border-slate-300 dark:border-slate-600 bg-white dark:bg-[#2A323D] px-2 py-0.5 text-[10px] font-medium text-slate-600 dark:text-slate-300">
+                                {team.team_type}
+                              </span>
+                              {parentName && (
+                                <span className="text-[10px] text-slate-500 dark:text-slate-400">
+                                  Under {parentName}
+                                </span>
+                              )}
                               {team.unassigned_triage_count > 0 && (
                                 <span className="rounded-full bg-[#C59B27]/20 px-2 py-0.5 text-[10px] font-semibold text-[#8c6b12] dark:text-[#D4AF37]">
                                   {team.unassigned_triage_count} unassigned
@@ -696,15 +969,37 @@ export function WorkspaceSettingsModal({
                             )}
                           </div>
 
-                          <div className="flex items-center gap-2">
+                          <div className="flex flex-wrap items-center gap-1.5">
                             {isOrgAdmin ? (
                               <>
+                                <select
+                                  aria-label={`Parent for ${team.name}`}
+                                  disabled={busy}
+                                  value={team.parent_team_id ?? ''}
+                                  onChange={(e) =>
+                                    void handleUpdateTeam(team.id, {
+                                      parent_team_id: e.target.value || null,
+                                    })
+                                  }
+                                  className="rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-[#2A323D] px-2 py-1 text-[11px] text-slate-800 dark:text-slate-100 focus:border-[#C59B27] focus:outline-none"
+                                >
+                                  <option value="">Top-level</option>
+                                  {teams
+                                    .filter((t) => t.id !== team.id)
+                                    .map((t) => (
+                                      <option key={t.id} value={t.id}>
+                                        Parent: {t.name}
+                                      </option>
+                                    ))}
+                                </select>
                                 <select
                                   aria-label={`Leader for ${team.name}`}
                                   disabled={busy}
                                   value={team.leader_user_id ?? ''}
                                   onChange={(e) =>
-                                    void handleSetLeader(team.id, e.target.value)
+                                    void handleUpdateTeam(team.id, {
+                                      leader_user_id: e.target.value || null,
+                                    })
                                   }
                                   className="rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-[#2A323D] px-2 py-1 text-[11px] text-slate-800 dark:text-slate-100 focus:border-[#C59B27] focus:outline-none"
                                 >
@@ -738,45 +1033,122 @@ export function WorkspaceSettingsModal({
                           </div>
                         </div>
 
-                        {/* Team Roster */}
-                        <div className="flex flex-wrap gap-1.5">
+                        {/* Team Roster with member titles & co-manager flags */}
+                        <div className="space-y-1.5">
                           {team.members.length === 0 ? (
                             <span className="text-[11px] text-slate-400">
                               No members yet
                             </span>
                           ) : (
-                            team.members.map((tm) => (
-                              <span
-                                key={tm.user_id}
-                                className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#2A323D] px-2.5 py-0.5 text-[11px] text-slate-700 dark:text-slate-200"
-                              >
-                                {team.leader_user_id === tm.user_id && (
-                                  <Crown className="h-3 w-3 text-[#C59B27] dark:text-[#D4AF37]" />
-                                )}
-                                <span>{tm.display_name}</span>
-                                {canManageRoster && (
-                                  <button
-                                    type="button"
-                                    disabled={busy}
-                                    onClick={() =>
-                                      void handleRemoveTeamMember(
-                                        team.id,
-                                        tm.user_id
-                                      )
-                                    }
-                                    className="text-slate-400 hover:text-red-500"
-                                    title={`Remove ${tm.display_name} from ${team.name}`}
-                                  >
-                                    <X className="h-3 w-3" />
-                                  </button>
-                                )}
-                              </span>
-                            ))
+                            team.members.map((tm) => {
+                              const draftKey = `${team.id}:${tm.user_id}`;
+                              const draftRole =
+                                memberRoleDrafts[draftKey] ?? tm.team_role;
+                              return (
+                                <div
+                                  key={tm.user_id}
+                                  className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200/80 dark:border-slate-700/80 bg-white dark:bg-[#2A323D] px-3 py-1.5 text-[11px]"
+                                >
+                                  <div className="flex items-center gap-1.5 min-w-0">
+                                    {team.leader_user_id === tm.user_id && (
+                                      <span title="Team Leader">
+                                        <Crown className="h-3 w-3 shrink-0 text-[#C59B27] dark:text-[#D4AF37]" />
+                                      </span>
+                                    )}
+                                    <span className="font-medium text-slate-800 dark:text-slate-100 truncate">
+                                      {tm.display_name}
+                                    </span>
+                                    {!canEditRoles && (
+                                      <span className="rounded bg-slate-100 dark:bg-[#1E242B] px-1.5 py-0.5 text-[10px] text-slate-600 dark:text-slate-300">
+                                        {tm.team_role}
+                                      </span>
+                                    )}
+                                    {tm.can_manage_roster && (
+                                      <span className="inline-flex items-center gap-0.5 rounded bg-sky-100 dark:bg-sky-950/60 px-1.5 py-0.5 text-[10px] font-medium text-sky-700 dark:text-sky-300">
+                                        <Shield className="h-2.5 w-2.5" />
+                                        Co-manager
+                                      </span>
+                                    )}
+                                  </div>
+
+                                  <div className="flex items-center gap-2">
+                                    {canEditRoles && (
+                                      <>
+                                        <input
+                                          type="text"
+                                          maxLength={50}
+                                          aria-label={`Team role for ${tm.display_name}`}
+                                          value={draftRole}
+                                          onChange={(e) =>
+                                            setMemberRoleDrafts((prev) => ({
+                                              ...prev,
+                                              [draftKey]: e.target.value,
+                                            }))
+                                          }
+                                          onBlur={() => {
+                                            const trimmed = draftRole.trim();
+                                            if (
+                                              trimmed &&
+                                              trimmed !== tm.team_role
+                                            ) {
+                                              void handleUpdateTeamMember(
+                                                team.id,
+                                                tm.user_id,
+                                                { team_role: trimmed }
+                                              );
+                                            }
+                                          }}
+                                          placeholder="Role / Title"
+                                          className="w-32 rounded border border-slate-200 dark:border-slate-700 bg-[#F8F9FA] dark:bg-[#1E242B] px-2 py-0.5 text-[11px] text-slate-800 dark:text-slate-100 focus:border-[#C59B27] focus:outline-none"
+                                        />
+                                        <label className="inline-flex items-center gap-1 text-[10px] text-slate-600 dark:text-slate-300 cursor-pointer select-none">
+                                          <input
+                                            type="checkbox"
+                                            disabled={busy}
+                                            checked={tm.can_manage_roster}
+                                            onChange={() =>
+                                              void handleUpdateTeamMember(
+                                                team.id,
+                                                tm.user_id,
+                                                {
+                                                  can_manage_roster:
+                                                    !tm.can_manage_roster,
+                                                }
+                                              )
+                                            }
+                                            className="h-3 w-3 accent-[#C59B27]"
+                                          />
+                                          <span>Co-mgr</span>
+                                        </label>
+                                      </>
+                                    )}
+                                    {canManageRoster &&
+                                      (canEditRoles ||
+                                        team.leader_user_id !== tm.user_id) && (
+                                        <button
+                                          type="button"
+                                          disabled={busy}
+                                          onClick={() =>
+                                            void handleRemoveTeamMember(
+                                              team.id,
+                                              tm.user_id
+                                            )
+                                          }
+                                          className="text-slate-400 hover:text-red-500"
+                                          title={`Remove ${tm.display_name} from ${team.name}`}
+                                        >
+                                          <X className="h-3.5 w-3.5" />
+                                        </button>
+                                      )}
+                                  </div>
+                                </div>
+                              );
+                            })
                           )}
                         </div>
 
                         {canManageRoster && availableToAdd.length > 0 && (
-                          <div className="flex items-center gap-2 pt-1">
+                          <div className="flex flex-wrap items-center gap-2 pt-1">
                             <select
                               value={addMemberSelection[team.id] ?? ''}
                               onChange={(e) =>
@@ -785,15 +1157,30 @@ export function WorkspaceSettingsModal({
                                   [team.id]: e.target.value,
                                 }))
                               }
-                              className="flex-1 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-[#2A323D] px-2.5 py-1 text-[11px] text-slate-800 dark:text-slate-100 focus:border-[#C59B27] focus:outline-none"
+                              className="flex-1 min-w-[160px] rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-[#2A323D] px-2.5 py-1 text-[11px] text-slate-800 dark:text-slate-100 focus:border-[#C59B27] focus:outline-none"
                             >
-                              <option value="">Add org member to {team.name}…</option>
+                              <option value="">
+                                Add org member to {team.name}…
+                              </option>
                               {availableToAdd.map((m) => (
                                 <option key={m.user_id} value={m.user_id}>
                                   {m.display_name} ({m.email})
                                 </option>
                               ))}
                             </select>
+                            <input
+                              type="text"
+                              maxLength={50}
+                              value={addMemberRoleInput[team.id] ?? ''}
+                              onChange={(e) =>
+                                setAddMemberRoleInput((prev) => ({
+                                  ...prev,
+                                  [team.id]: e.target.value,
+                                }))
+                              }
+                              placeholder="Title (e.g. Recruiter)"
+                              className="w-36 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-[#2A323D] px-2.5 py-1 text-[11px] text-slate-800 dark:text-slate-100 focus:border-[#C59B27] focus:outline-none"
+                            />
                             <button
                               type="button"
                               disabled={busy || !addMemberSelection[team.id]}
@@ -813,7 +1200,325 @@ export function WorkspaceSettingsModal({
             </div>
           )}
 
-          {/* TAB 4: Notification Channel Preferences */}
+          {/* TAB 4: Flexible Board Categories */}
+          {tab === 'categories' && (
+            <div className="space-y-4">
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Organize boards across any department (Game Dev, Human Resources, Marketing, Operations, etc.).
+              </p>
+
+              {isOrgAdmin && (
+                <form
+                  onSubmit={handleCreateCategory}
+                  className="flex flex-wrap items-center gap-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-[#F8F9FA] dark:bg-[#1E242B] p-3.5"
+                >
+                  <input
+                    type="text"
+                    required
+                    maxLength={60}
+                    value={newCatName}
+                    onChange={(e) => setNewCatName(e.target.value)}
+                    placeholder="Category name (e.g. Human Resources)"
+                    className="flex-1 min-w-[180px] rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-[#2A323D] px-3 py-1.5 text-xs text-slate-900 dark:text-slate-100 focus:border-[#C59B27] focus:outline-none"
+                  />
+                  <select
+                    value={newCatColor}
+                    onChange={(e) =>
+                      setNewCatColor(e.target.value as AccentColor)
+                    }
+                    className="rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-[#2A323D] px-2.5 py-1.5 text-xs text-slate-900 dark:text-slate-100 focus:border-[#C59B27] focus:outline-none"
+                  >
+                    {ACCENT_COLORS.map((c) => (
+                      <option key={c.value} value={c.value}>
+                        {c.label}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="submit"
+                    disabled={busy}
+                    className="inline-flex items-center gap-1 rounded-lg bg-[#C59B27] hover:bg-[#b58d20] dark:bg-[#D4AF37] dark:hover:bg-[#c5a028] px-3 py-1.5 text-xs font-semibold text-slate-950 disabled:opacity-60"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    Add Category
+                  </button>
+                </form>
+              )}
+
+              <div className="space-y-2">
+                {categories.length === 0 ? (
+                  <p className="rounded-lg border border-dashed border-slate-200 dark:border-slate-700 py-6 text-center text-xs text-slate-500 dark:text-slate-400">
+                    No board categories defined yet.
+                  </p>
+                ) : (
+                  categories.map((cat) => (
+                    <div
+                      key={cat.id}
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-[#F8F9FA] dark:bg-[#1E242B] px-3.5 py-2.5"
+                    >
+                      <div className="flex items-center gap-2 flex-1 min-w-[160px]">
+                        <span
+                          className={`h-2.5 w-2.5 rounded-full shrink-0 ${getAccentDotClass(cat.color)}`}
+                        />
+                        {isOrgAdmin ? (
+                          <input
+                            type="text"
+                            maxLength={60}
+                            value={catNameDrafts[cat.id] ?? cat.name}
+                            onChange={(e) =>
+                              setCatNameDrafts((prev) => ({
+                                ...prev,
+                                [cat.id]: e.target.value,
+                              }))
+                            }
+                            onBlur={() => {
+                              const trimmed = (
+                                catNameDrafts[cat.id] ?? cat.name
+                              ).trim();
+                              if (trimmed && trimmed !== cat.name) {
+                                void handleUpdateCategory(cat.id, {
+                                  name: trimmed,
+                                });
+                              }
+                            }}
+                            className="flex-1 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#2A323D] px-2 py-1 text-xs text-slate-900 dark:text-slate-100 focus:border-[#C59B27] focus:outline-none"
+                          />
+                        ) : (
+                          <span className="text-xs font-medium text-slate-900 dark:text-slate-100">
+                            {cat.name}
+                          </span>
+                        )}
+                      </div>
+
+                      {isOrgAdmin && (
+                        <div className="flex items-center gap-2">
+                          <select
+                            aria-label={`Color for ${cat.name}`}
+                            disabled={busy}
+                            value={cat.color}
+                            onChange={(e) =>
+                              void handleUpdateCategory(cat.id, {
+                                color: e.target.value as AccentColor,
+                              })
+                            }
+                            className="rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-[#2A323D] px-2 py-1 text-[11px] text-slate-800 dark:text-slate-100"
+                          >
+                            {ACCENT_COLORS.map((c) => (
+                              <option key={c.value} value={c.value}>
+                                {c.label}
+                              </option>
+                            ))}
+                          </select>
+                          <button
+                            type="button"
+                            disabled={busy}
+                            title="Delete category"
+                            onClick={() => void handleDeleteCategory(cat.id)}
+                            className="rounded-md p-1 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* TAB 5: Customizable Organization Card Types */}
+          {tab === 'item_types' && (
+            <div className="space-y-4">
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Customize card types for any workflow (e.g., Candidate, Onboarding, Policy, Campaign). System types (Task, Bug, Deal) are always available.
+              </p>
+
+              {isOrgAdmin && (
+                <form
+                  onSubmit={handleCreateItemType}
+                  className="rounded-lg border border-slate-200 dark:border-slate-700 bg-[#F8F9FA] dark:bg-[#1E242B] p-4 space-y-3"
+                >
+                  <p className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                    Create Custom Card Type
+                  </p>
+                  <div className="grid grid-cols-1 sm:grid-cols-4 gap-2">
+                    <input
+                      type="text"
+                      required
+                      maxLength={40}
+                      value={newTypeLabel}
+                      onChange={(e) => setNewTypeLabel(e.target.value)}
+                      placeholder="Label (e.g. Candidate)"
+                      className="rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-[#2A323D] px-2.5 py-1.5 text-xs text-slate-900 dark:text-slate-100 focus:border-[#C59B27] focus:outline-none"
+                    />
+                    <input
+                      type="text"
+                      maxLength={32}
+                      value={newTypeSlug}
+                      onChange={(e) => setNewTypeSlug(e.target.value)}
+                      placeholder="Slug (auto)"
+                      className="rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-[#2A323D] px-2.5 py-1.5 text-xs font-mono text-slate-900 dark:text-slate-100 focus:border-[#C59B27] focus:outline-none"
+                    />
+                    <select
+                      value={newTypeColor}
+                      onChange={(e) =>
+                        setNewTypeColor(e.target.value as AccentColor)
+                      }
+                      className="rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-[#2A323D] px-2 py-1.5 text-xs text-slate-900 dark:text-slate-100"
+                    >
+                      {ACCENT_COLORS.map((c) => (
+                        <option key={c.value} value={c.value}>
+                          {c.label}
+                        </option>
+                      ))}
+                    </select>
+                    <select
+                      value={newTypeIcon}
+                      onChange={(e) =>
+                        setNewTypeIcon(e.target.value as ItemTypeIconName)
+                      }
+                      className="rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-[#2A323D] px-2 py-1.5 text-xs text-slate-900 dark:text-slate-100"
+                    >
+                      {ITEM_TYPE_ICON_OPTIONS.map((ic) => (
+                        <option key={ic.value} value={ic.value}>
+                          Icon: {ic.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-3 text-xs text-slate-600 dark:text-slate-300">
+                    <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={newTypeBugFields}
+                        onChange={(e) => setNewTypeBugFields(e.target.checked)}
+                        className="h-3.5 w-3.5 accent-[#C59B27]"
+                      />
+                      <span>Bug fields</span>
+                    </label>
+                    <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={newTypeStoryPoints}
+                        onChange={(e) => setNewTypeStoryPoints(e.target.checked)}
+                        className="h-3.5 w-3.5 accent-[#C59B27]"
+                      />
+                      <span>Story points</span>
+                    </label>
+                    <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={newTypeDealFields}
+                        onChange={(e) => setNewTypeDealFields(e.target.checked)}
+                        className="h-3.5 w-3.5 accent-[#C59B27]"
+                      />
+                      <span>Value / Deal fields</span>
+                    </label>
+                    <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={newTypeDueDate}
+                        onChange={(e) => setNewTypeDueDate(e.target.checked)}
+                        className="h-3.5 w-3.5 accent-[#C59B27]"
+                      />
+                      <span>Due date</span>
+                    </label>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <input
+                      type="text"
+                      maxLength={60}
+                      value={newTypeContactLabel}
+                      onChange={(e) => setNewTypeContactLabel(e.target.value)}
+                      placeholder="Optional contact field label (e.g. Candidate / Employee)"
+                      className="flex-1 min-w-[200px] rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-[#2A323D] px-2.5 py-1.5 text-xs text-slate-900 dark:text-slate-100 focus:border-[#C59B27] focus:outline-none"
+                    />
+                    <button
+                      type="submit"
+                      disabled={busy}
+                      className="inline-flex items-center gap-1 rounded-lg bg-[#C59B27] hover:bg-[#b58d20] dark:bg-[#D4AF37] dark:hover:bg-[#c5a028] px-3 py-1.5 text-xs font-semibold text-slate-950 disabled:opacity-60"
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                      Add Type
+                    </button>
+                  </div>
+                </form>
+              )}
+
+              <div className="space-y-2">
+                {itemTypes.map((it) => {
+                  const Icon = getItemTypeIcon(it.icon);
+                  return (
+                    <div
+                      key={it.id}
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-[#F8F9FA] dark:bg-[#1E242B] px-3.5 py-2.5"
+                    >
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span
+                          className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 text-[10px] font-semibold uppercase ${getAccentBadgeClass(it.color)}`}
+                        >
+                          <Icon className="h-3 w-3" />
+                          {it.label}
+                        </span>
+                        <code className="text-[10px] font-mono text-slate-500 dark:text-slate-400">
+                          {it.slug}
+                        </code>
+                        {it.is_system && (
+                          <span className="rounded bg-slate-200 dark:bg-slate-700 px-1.5 py-0.5 text-[10px] text-slate-600 dark:text-slate-300">
+                            System
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-3 text-[11px] text-slate-600 dark:text-slate-300">
+                        {(
+                          [
+                            { key: 'show_bug_fields', label: 'Bug' },
+                            { key: 'show_story_points', label: 'Pts' },
+                            { key: 'show_deal_fields', label: 'Value' },
+                            { key: 'show_due_date', label: 'Due' },
+                          ] as const
+                        ).map(({ key, label }) => (
+                          <label
+                            key={key}
+                            className="inline-flex items-center gap-1 cursor-pointer select-none"
+                          >
+                            <input
+                              type="checkbox"
+                              disabled={!isOrgAdmin || busy}
+                              checked={it[key]}
+                              onChange={() =>
+                                void handleToggleItemTypeFlag(it, key)
+                              }
+                              className="h-3 w-3 accent-[#C59B27]"
+                            />
+                            <span>{label}</span>
+                          </label>
+                        ))}
+
+                        {isOrgAdmin && !it.is_system && (
+                          <button
+                            type="button"
+                            disabled={busy}
+                            title="Delete custom card type (must be unused)"
+                            onClick={() => void handleDeleteItemType(it.id)}
+                            className="rounded p-1 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {/* TAB 6: Notification Channel Preferences */}
           {tab === 'notifications' && (
             <div className="space-y-3">
               <p className="text-xs text-slate-500 dark:text-slate-400">

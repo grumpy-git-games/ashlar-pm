@@ -4,12 +4,20 @@ import {
   verticalListSortingStrategy,
 } from '@dnd-kit/sortable';
 import { Plus } from 'lucide-react';
-import type { Column, Item } from '../types';
+import type {
+  BoardCustomField,
+  Column,
+  Item,
+  OrganizationItemType,
+} from '../types';
 import { KanbanCard } from './KanbanCard';
 
 interface KanbanColumnProps {
   column: Column;
   items: Item[];
+  itemTypes: OrganizationItemType[];
+  customFields: BoardCustomField[];
+  itemTitleById: Map<string, string>;
   memberNameById: Map<string, string>;
   teamNameById: Map<string, string>;
   onAddCard: (columnId: string) => void;
@@ -19,6 +27,9 @@ interface KanbanColumnProps {
 export function KanbanColumn({
   column,
   items,
+  itemTypes,
+  customFields,
+  itemTitleById,
   memberNameById,
   teamNameById,
   onAddCard,
@@ -72,6 +83,13 @@ export function KanbanColumn({
             <KanbanCard
               key={item.id}
               item={item}
+              itemTypes={itemTypes}
+              customFields={customFields}
+              parentTitle={
+                item.parent_item_id
+                  ? itemTitleById.get(item.parent_item_id)
+                  : undefined
+              }
               assigneeName={
                 item.assignee_user_id
                   ? memberNameById.get(item.assignee_user_id)
@@ -82,6 +100,7 @@ export function KanbanColumn({
                   ? teamNameById.get(item.assignee_team_id)
                   : undefined
               }
+              isDoneColumn={column.is_done_column}
               onClick={onEditCard}
             />
           ))}

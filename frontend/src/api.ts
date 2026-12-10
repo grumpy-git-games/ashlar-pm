@@ -1,23 +1,31 @@
 import type {
+  AccentColor,
   AuthResponse,
   Board,
+  BoardCategory,
+  BoardCustomField,
   BoardIntakeToken,
   BoardStateResponse,
+  BoardVisibility,
   BurndownResponse,
   Column,
+  CreateCustomFieldInput,
   CreateIntakeTokenResponse,
   CreateInviteResponse,
   DemoResetResponse,
   FeedbackEntry,
   FeedbackStatus,
+  InitialColumnInput,
   Item,
   ItemComment,
   ItemType,
+  ItemTypeIconName,
   ListNotificationsResponse,
   NotificationEventType,
   NotificationPreference,
   NotificationRecord,
   OrganizationInvite,
+  OrganizationItemType,
   OrganizationMembership,
   OrgMember,
   OrgRole,
@@ -26,6 +34,7 @@ import type {
   Severity,
   Sprint,
   SprintStatus,
+  SubtasksResponse,
   TeamTriageItem,
   TeamWithMembers,
 } from './types';
@@ -155,12 +164,90 @@ export const api = {
     });
   },
 
+  // Board Categories
+  listBoardCategories(): Promise<BoardCategory[]> {
+    return request<BoardCategory[]>('/api/v1/board-categories');
+  },
+  createBoardCategory(payload: {
+    name: string;
+    color?: AccentColor;
+    position?: number;
+  }): Promise<BoardCategory> {
+    return request<BoardCategory>('/api/v1/board-categories', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+  updateBoardCategory(
+    categoryId: string,
+    payload: { name?: string; color?: AccentColor; position?: number }
+  ): Promise<BoardCategory> {
+    return request<BoardCategory>(`/api/v1/board-categories/${categoryId}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    });
+  },
+  deleteBoardCategory(categoryId: string): Promise<void> {
+    return request<void>(`/api/v1/board-categories/${categoryId}`, {
+      method: 'DELETE',
+    });
+  },
+
+  // Customizable Organization Item Types
+  listItemTypes(): Promise<OrganizationItemType[]> {
+    return request<OrganizationItemType[]>('/api/v1/item-types');
+  },
+  createItemType(payload: {
+    slug: string;
+    label: string;
+    color?: AccentColor;
+    icon?: ItemTypeIconName;
+    show_bug_fields?: boolean;
+    show_story_points?: boolean;
+    show_deal_fields?: boolean;
+    show_due_date?: boolean;
+    contact_field_label?: string;
+    position?: number;
+  }): Promise<OrganizationItemType> {
+    return request<OrganizationItemType>('/api/v1/item-types', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+  updateItemType(
+    typeId: string,
+    payload: {
+      label?: string;
+      color?: AccentColor;
+      icon?: ItemTypeIconName;
+      show_bug_fields?: boolean;
+      show_story_points?: boolean;
+      show_deal_fields?: boolean;
+      show_due_date?: boolean;
+      contact_field_label?: string | null;
+      position?: number;
+    }
+  ): Promise<OrganizationItemType> {
+    return request<OrganizationItemType>(`/api/v1/item-types/${typeId}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    });
+  },
+  deleteItemType(typeId: string): Promise<void> {
+    return request<void>(`/api/v1/item-types/${typeId}`, {
+      method: 'DELETE',
+    });
+  },
+
+  // Teams & Department Hierarchy
   listTeams(): Promise<TeamWithMembers[]> {
     return request<TeamWithMembers[]>('/api/v1/teams');
   },
   createTeam(payload: {
     name: string;
     description?: string;
+    team_type?: string;
+    parent_team_id?: string | null;
     leader_user_id?: string | null;
   }): Promise<TeamWithMembers> {
     return request<TeamWithMembers>('/api/v1/teams', {
@@ -173,6 +260,8 @@ export const api = {
     payload: {
       name?: string;
       description?: string | null;
+      team_type?: string;
+      parent_team_id?: string | null;
       leader_user_id?: string | null;
     }
   ): Promise<TeamWithMembers> {
@@ -186,11 +275,28 @@ export const api = {
       method: 'DELETE',
     });
   },
-  addTeamMember(teamId: string, userId: string): Promise<TeamWithMembers> {
+  addTeamMember(
+    teamId: string,
+    userId: string,
+    options?: { team_role?: string; can_manage_roster?: boolean }
+  ): Promise<TeamWithMembers> {
     return request<TeamWithMembers>(`/api/v1/teams/${teamId}/members`, {
       method: 'POST',
-      body: JSON.stringify({ user_id: userId }),
+      body: JSON.stringify({ user_id: userId, ...options }),
     });
+  },
+  updateTeamMember(
+    teamId: string,
+    userId: string,
+    payload: { team_role?: string; can_manage_roster?: boolean }
+  ): Promise<TeamWithMembers> {
+    return request<TeamWithMembers>(
+      `/api/v1/teams/${teamId}/members/${userId}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(payload),
+      }
+    );
   },
   removeTeamMember(teamId: string, userId: string): Promise<void> {
     return request<void>(`/api/v1/teams/${teamId}/members/${userId}`, {
@@ -238,7 +344,14 @@ export const api = {
     name: string;
     description?: string;
     gamification_enabled?: boolean;
+    category_id?: string | null;
+    visibility?: BoardVisibility;
     allowed_team_ids?: string[];
+    allowed_user_ids?: string[];
+    allowed_item_types?: string[];
+    default_item_type?: string | null;
+    initial_columns?: InitialColumnInput[];
+    initial_custom_fields?: CreateCustomFieldInput[];
   }): Promise<Board> {
     return request<Board>('/api/v1/boards', {
       method: 'POST',
@@ -251,7 +364,12 @@ export const api = {
       name?: string;
       description?: string;
       gamification_enabled?: boolean;
+      category_id?: string | null;
+      visibility?: BoardVisibility;
       allowed_team_ids?: string[];
+      allowed_user_ids?: string[];
+      allowed_item_types?: string[];
+      default_item_type?: string | null;
     }
   ): Promise<Board> {
     return request<Board>(`/api/v1/boards/${boardId}`, {
@@ -277,6 +395,40 @@ export const api = {
     return request<ReleaseNotesResponse>(
       `/api/v1/boards/${boardId}/release-notes${qs}`
     );
+  },
+
+  // Per-board Custom Fields
+  listBoardCustomFields(boardId: string): Promise<BoardCustomField[]> {
+    return request<BoardCustomField[]>(`/api/v1/boards/${boardId}/custom-fields`);
+  },
+  createBoardCustomField(
+    boardId: string,
+    payload: CreateCustomFieldInput
+  ): Promise<BoardCustomField> {
+    return request<BoardCustomField>(`/api/v1/boards/${boardId}/custom-fields`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+  updateCustomField(
+    fieldId: string,
+    payload: {
+      label?: string;
+      options?: string[];
+      required?: boolean;
+      show_on_card?: boolean;
+      position?: number;
+    }
+  ): Promise<BoardCustomField> {
+    return request<BoardCustomField>(`/api/v1/custom-fields/${fieldId}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    });
+  },
+  deleteCustomField(fieldId: string): Promise<void> {
+    return request<void>(`/api/v1/custom-fields/${fieldId}`, {
+      method: 'DELETE',
+    });
   },
 
   createColumn(
@@ -314,17 +466,20 @@ export const api = {
     payload: {
       column_id?: string;
       sprint_id?: string | null;
+      parent_item_id?: string | null;
       assignee_user_id?: string | null;
       assignee_team_id?: string | null;
-      item_type: ItemType;
+      item_type?: ItemType;
       title: string;
       description?: string;
-      priority: Priority;
+      priority?: Priority;
       severity?: Severity | null;
       build_version?: string;
       story_points?: number | null;
       deal_value_cents?: number | null;
       deal_contact?: string | null;
+      due_date?: string | null;
+      custom_fields?: Record<string, unknown>;
     }
   ): Promise<Item> {
     return request<Item>(`/api/v1/boards/${boardId}/items`, {
@@ -336,6 +491,7 @@ export const api = {
     itemId: string,
     payload: {
       sprint_id?: string | null;
+      parent_item_id?: string | null;
       assignee_user_id?: string | null;
       assignee_team_id?: string | null;
       item_type?: ItemType;
@@ -347,6 +503,8 @@ export const api = {
       story_points?: number | null;
       deal_value_cents?: number | null;
       deal_contact?: string | null;
+      due_date?: string | null;
+      custom_fields?: Record<string, unknown>;
     }
   ): Promise<Item> {
     return request<Item>(`/api/v1/items/${itemId}`, {
@@ -374,6 +532,9 @@ export const api = {
   },
   listItemFeedback(itemId: string): Promise<FeedbackEntry[]> {
     return request<FeedbackEntry[]>(`/api/v1/items/${itemId}/feedback`);
+  },
+  listItemSubtasks(itemId: string): Promise<SubtasksResponse> {
+    return request<SubtasksResponse>(`/api/v1/items/${itemId}/subtasks`);
   },
   listItemComments(itemId: string): Promise<ItemComment[]> {
     return request<ItemComment[]>(`/api/v1/items/${itemId}/comments`);

@@ -1,9 +1,34 @@
-export type ItemType = 'task' | 'bug' | 'deal';
+export type ItemType = string;
 export type Priority = 'low' | 'medium' | 'high' | 'critical';
 export type Severity = 'cosmetic' | 'minor' | 'major' | 'blocker';
 export type FeedbackStatus = 'untriaged' | 'linked' | 'dismissed';
 export type SprintStatus = 'planned' | 'active' | 'completed';
 export type OrgRole = 'owner' | 'admin' | 'member';
+export type BoardVisibility = 'org' | 'restricted';
+export type CustomFieldType = 'text' | 'number' | 'date' | 'select' | 'checkbox';
+export type AccentColor =
+  | 'slate'
+  | 'rose'
+  | 'sky'
+  | 'emerald'
+  | 'amber'
+  | 'indigo'
+  | 'violet'
+  | 'orange'
+  | 'brass';
+export type ItemTypeIconName =
+  | 'check-square'
+  | 'bug'
+  | 'briefcase'
+  | 'user-plus'
+  | 'clipboard-check'
+  | 'shield-check'
+  | 'file-text'
+  | 'megaphone'
+  | 'wrench'
+  | 'flag'
+  | 'calendar'
+  | 'sparkles';
 export type NotificationEventType =
   | 'team.task_unassigned'
   | 'item.assigned'
@@ -64,13 +89,73 @@ export interface AuthResponse {
   default_board_id?: string;
 }
 
+export interface BoardCategory {
+  id: string;
+  organization_id: string;
+  name: string;
+  color: AccentColor;
+  position: number;
+  created_at: string;
+}
+
+export interface OrganizationItemType {
+  id: string;
+  organization_id: string;
+  slug: string;
+  label: string;
+  color: AccentColor;
+  icon: ItemTypeIconName;
+  show_bug_fields: boolean;
+  show_story_points: boolean;
+  show_deal_fields: boolean;
+  show_due_date: boolean;
+  contact_field_label: string | null;
+  is_system: boolean;
+  position: number;
+  created_at: string;
+}
+
+export interface BoardCustomField {
+  id: string;
+  organization_id: string;
+  board_id: string;
+  field_key: string;
+  label: string;
+  field_type: CustomFieldType;
+  options: string[];
+  required: boolean;
+  show_on_card: boolean;
+  position: number;
+  created_at: string;
+}
+
+export interface InitialColumnInput {
+  name: string;
+  is_done_column?: boolean;
+}
+
+export interface CreateCustomFieldInput {
+  field_key: string;
+  label: string;
+  field_type: CustomFieldType;
+  options?: string[];
+  required?: boolean;
+  show_on_card?: boolean;
+  position?: number;
+}
+
 export interface Board {
   id: string;
   organization_id: string;
   name: string;
   description: string | null;
   gamification_enabled: boolean;
+  category_id: string | null;
+  visibility: BoardVisibility;
+  default_item_type: string | null;
   allowed_team_ids: string[];
+  allowed_user_ids: string[];
+  allowed_item_types: string[];
   created_at: string;
 }
 
@@ -89,6 +174,7 @@ export interface Item {
   board_id: string;
   column_id: string;
   sprint_id: string | null;
+  parent_item_id: string | null;
   assignee_user_id: string | null;
   assignee_team_id: string | null;
   item_type: ItemType;
@@ -100,6 +186,8 @@ export interface Item {
   story_points: number | null;
   deal_value_cents: number | null;
   deal_contact: string | null;
+  due_date: string | null;
+  custom_fields: Record<string, unknown>;
   position: number;
   feedback_count: number;
   created_by: string | null;
@@ -107,12 +195,45 @@ export interface Item {
   archived_at: string | null;
   created_at: string;
   updated_at: string;
+  subtask_total: number;
+  subtask_done: number;
+}
+
+export interface SubtaskItem {
+  id: string;
+  organization_id: string;
+  board_id: string;
+  column_id: string;
+  column_name: string;
+  is_done_column: boolean;
+  parent_item_id: string | null;
+  assignee_user_id: string | null;
+  assignee_display_name: string | null;
+  assignee_team_id: string | null;
+  assignee_team_name: string | null;
+  item_type: ItemType;
+  title: string;
+  priority: Priority;
+  due_date: string | null;
+  position: number;
+  completed_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface SubtasksResponse {
+  parent_item_id: string;
+  subtask_total: number;
+  subtask_done: number;
+  subtasks: SubtaskItem[];
 }
 
 export interface BoardStateResponse {
   board: Board;
   columns: Column[];
   items: Item[];
+  custom_fields: BoardCustomField[];
+  item_types: OrganizationItemType[];
   untriaged_feedback_count: number;
   total_feedback_count: number;
 }
@@ -186,6 +307,8 @@ export interface TeamMemberSummary {
   email: string;
   display_name: string;
   org_role: OrgRole;
+  team_role: string;
+  can_manage_roster: boolean;
 }
 
 export interface TeamWithMembers {
@@ -193,6 +316,8 @@ export interface TeamWithMembers {
   organization_id: string;
   name: string;
   description: string | null;
+  team_type: string;
+  parent_team_id: string | null;
   leader_user_id: string | null;
   created_at: string;
   members: TeamMemberSummary[];
@@ -244,6 +369,12 @@ export interface ItemComment {
   created_at: string;
 }
 
+export interface ReleaseNotesTypeGroup {
+  item_type: string;
+  label: string;
+  items: Item[];
+}
+
 export interface ReleaseNotesResponse {
   board_id: string;
   board_name: string;
@@ -253,5 +384,6 @@ export interface ReleaseNotesResponse {
   bugs: Item[];
   tasks: Item[];
   deals: Item[];
+  by_type: ReleaseNotesTypeGroup[];
   markdown: string;
 }
