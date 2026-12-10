@@ -1,8 +1,13 @@
 pub mod auth;
 pub mod boards;
+pub mod columns;
+pub mod comments;
 pub mod demo;
 pub mod feedback;
 pub mod health;
 pub mod intake;
 pub mod items;
+pub mod notifications;
+pub mod orgs;
 pub mod sprints;
+pub mod teams;

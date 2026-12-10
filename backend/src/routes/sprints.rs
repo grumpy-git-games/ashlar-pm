@@ -11,7 +11,7 @@ use sqlx::{FromRow, Postgres, Transaction};
 use uuid::Uuid;
 
 use crate::{
-    auth::AuthUser,
+    auth::{ensure_board_access, AuthUser},
     error::{AppError, AppResult},
     models::{Sprint, SprintDailySnapshot},
     AppState,
@@ -150,7 +150,7 @@ pub async fn query_sprint_totals_tx(
             COUNT(i.id) FILTER (WHERE NOT c.is_done_column)::INTEGER AS remaining_items
         FROM items i
         INNER JOIN columns c ON c.id = i.column_id AND c.organization_id = i.organization_id
-        WHERE i.sprint_id = $1 AND i.organization_id = $2
+        WHERE i.sprint_id = $1 AND i.organization_id = $2 AND i.archived_at IS NULL
         "#,
     )
     .bind(sprint_id)
@@ -224,17 +224,7 @@ pub async fn list_sprints(
     State(state): State<AppState>,
     Path(board_id): Path<Uuid>,
 ) -> AppResult<Json<Vec<Sprint>>> {
-    let board_exists: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM boards WHERE id = $1 AND organization_id = $2)",
-    )
-    .bind(board_id)
-    .bind(auth.organization_id)
-    .fetch_one(&state.db)
-    .await?;
-
-    if !board_exists {
-        return Err(AppError::NotFound("board not found".to_string()));
-    }
+    ensure_board_access(&state.db, &auth, board_id).await?;
 
     let sprints = sqlx::query_as::<_, Sprint>(
         r#"
@@ -287,17 +277,7 @@ pub async fn create_sprint(
 
     let mut tx = state.db.begin().await?;
 
-    let board_exists: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM boards WHERE id = $1 AND organization_id = $2)",
-    )
-    .bind(board_id)
-    .bind(auth.organization_id)
-    .fetch_one(&mut *tx)
-    .await?;
-
-    if !board_exists {
-        return Err(AppError::NotFound("board not found".to_string()));
-    }
+    ensure_board_access(&mut *tx, &auth, board_id).await?;
 
     let sprint = sqlx::query_as::<_, Sprint>(
         r#"
@@ -356,6 +336,10 @@ pub async fn update_sprint(
     .fetch_optional(&mut *tx)
     .await?
     .ok_or_else(|| AppError::NotFound("sprint not found".to_string()))?;
+
+    ensure_board_access(&mut *tx, &auth, existing.board_id)
+        .await
+        .map_err(|_| AppError::NotFound("sprint not found".to_string()))?;
 
     let next_name = match payload.name {
         Some(n) => {
@@ -449,6 +433,10 @@ pub async fn get_sprint_burndown(
     .await?
     .ok_or_else(|| AppError::NotFound("sprint not found".to_string()))?;
 
+    ensure_board_access(&state.db, &auth, sprint.board_id)
+        .await
+        .map_err(|_| AppError::NotFound("sprint not found".to_string()))?;
+
     let snapshots = sqlx::query_as::<_, SprintDailySnapshot>(
         r#"
         SELECT
@@ -476,7 +464,7 @@ pub async fn get_sprint_burndown(
             COUNT(i.id) FILTER (WHERE NOT c.is_done_column)::INTEGER AS remaining_items
         FROM items i
         INNER JOIN columns c ON c.id = i.column_id AND c.organization_id = i.organization_id
-        WHERE i.sprint_id = $1 AND i.organization_id = $2
+        WHERE i.sprint_id = $1 AND i.organization_id = $2 AND i.archived_at IS NULL
         "#,
     )
     .bind(sprint.id)

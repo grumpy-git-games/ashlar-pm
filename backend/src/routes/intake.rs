@@ -128,6 +128,7 @@ pub async fn list_intake_tokens(
     State(state): State<AppState>,
     Path(board_id): Path<Uuid>,
 ) -> AppResult<Json<Vec<BoardIntakeToken>>> {
+    auth.require_org_admin()?;
     let board_exists: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM boards WHERE id = $1 AND organization_id = $2)",
     )
@@ -162,6 +163,7 @@ pub async fn create_intake_token(
     Path(board_id): Path<Uuid>,
     Json(payload): Json<CreateIntakeTokenRequest>,
 ) -> AppResult<(StatusCode, Json<CreateIntakeTokenResponse>)> {
+    auth.require_org_admin()?;
     let label = payload.label.trim().to_string();
     if label.is_empty() {
         return Err(AppError::BadRequest("token label is required".to_string()));
@@ -216,6 +218,7 @@ pub async fn revoke_intake_token(
     State(state): State<AppState>,
     Path(token_id): Path<Uuid>,
 ) -> AppResult<StatusCode> {
+    auth.require_org_admin()?;
     let result = sqlx::query(
         r#"
         UPDATE board_intake_tokens

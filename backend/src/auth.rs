@@ -38,6 +38,82 @@ pub struct AuthUser {
     pub token_hash: String,
 }
 
+impl AuthUser {
+    pub fn is_org_admin(&self) -> bool {
+        matches!(self.role.as_str(), "owner" | "admin")
+    }
+
+    pub fn require_org_admin(&self) -> AppResult<()> {
+        if self.is_org_admin() {
+            Ok(())
+        } else {
+            Err(AppError::Forbidden(
+                "organization owner or admin role is required".to_string(),
+            ))
+        }
+    }
+}
+
+/// Deterministic board-level access check:
+/// - Must belong to `auth.organization_id`.
+/// - Org `owner`/`admin` always have access to every board in their org.
+/// - Org `member` has access if the board has zero `board_teams` rows (org-wide) OR
+///   if the user belongs to at least one of the board's `board_teams`.
+pub async fn ensure_board_access<'e, E>(
+    executor: E,
+    auth: &AuthUser,
+    board_id: Uuid,
+) -> AppResult<()>
+where
+    E: sqlx::Executor<'e, Database = sqlx::Postgres>,
+{
+    let allowed: bool = if auth.is_org_admin() {
+        sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM boards WHERE id = $1 AND organization_id = $2)",
+        )
+        .bind(board_id)
+        .bind(auth.organization_id)
+        .fetch_one(executor)
+        .await?
+    } else {
+        sqlx::query_scalar(
+            r#"
+            SELECT EXISTS(
+                SELECT 1
+                FROM boards b
+                WHERE b.id = $1
+                  AND b.organization_id = $2
+                  AND (
+                      NOT EXISTS (
+                          SELECT 1 FROM board_teams bt
+                          WHERE bt.board_id = b.id AND bt.organization_id = b.organization_id
+                      )
+                      OR EXISTS (
+                          SELECT 1
+                          FROM board_teams bt
+                          INNER JOIN team_members tm
+                              ON tm.team_id = bt.team_id AND tm.organization_id = bt.organization_id
+                          WHERE bt.board_id = b.id
+                            AND bt.organization_id = b.organization_id
+                            AND tm.user_id = $3
+                      )
+                  )
+            )
+            "#,
+        )
+        .bind(board_id)
+        .bind(auth.organization_id)
+        .bind(auth.user_id)
+        .fetch_one(executor)
+        .await?
+    };
+
+    if !allowed {
+        return Err(AppError::NotFound("board not found".to_string()));
+    }
+    Ok(())
+}
+
 #[derive(FromRow)]
 struct SessionRow {
     user_id: Uuid,

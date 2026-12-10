@@ -14,7 +14,7 @@ use crate::{
         generate_session_token, hash_password, hash_session_token, session_expiry, verify_password,
         AuthUser,
     },
-    demo::DEMO_USER_EMAIL,
+    demo::{is_demo_email, DEMO_ORG_SLUG},
     error::{AppError, AppResult},
     models::{OrganizationSummary, UserSummary},
     AppState,
@@ -109,7 +109,7 @@ pub async fn register(
         .fetch_optional(&state.db)
         .await?;
 
-        if session_email.as_deref() == Some(DEMO_USER_EMAIL) {
+        if session_email.as_deref().is_some_and(is_demo_email) {
             return Err(AppError::Forbidden(
                 "demo user cannot create other organizations".to_string(),
             ));
@@ -119,7 +119,7 @@ pub async fn register(
     let email = payload.email.trim().to_lowercase();
     let display_name = payload.display_name.trim().to_string();
 
-    if state.seed_demo_data && email == DEMO_USER_EMAIL {
+    if state.seed_demo_data && is_demo_email(&email) {
         return Err(AppError::Forbidden(
             "demo account email is reserved while SEED_DEMO_DATA=true".to_string(),
         ));
@@ -352,7 +352,9 @@ pub async fn login(
     let mut headers = HeaderMap::new();
     attach_cookie(&mut headers, build_session_cookie(&raw_token)?);
 
-    let demo_mode = state.seed_demo_data && user_row.email == DEMO_USER_EMAIL;
+    let demo_mode = state.seed_demo_data
+        && is_demo_email(&user_row.email)
+        && membership.organization_slug == DEMO_ORG_SLUG;
 
     Ok((
         StatusCode::OK,
@@ -395,7 +397,9 @@ pub async fn logout(
 }
 
 pub async fn me(auth: AuthUser, State(state): State<AppState>) -> Json<AuthResponse> {
-    let demo_mode = state.seed_demo_data && auth.email == DEMO_USER_EMAIL;
+    let demo_mode = state.seed_demo_data
+        && is_demo_email(&auth.email)
+        && auth.organization_slug == DEMO_ORG_SLUG;
     Json(AuthResponse {
         user: UserSummary {
             id: auth.user_id,

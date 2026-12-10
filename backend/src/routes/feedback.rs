@@ -7,9 +7,10 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::{
-    auth::AuthUser,
+    auth::{ensure_board_access, AuthUser},
     error::{AppError, AppResult},
     models::{FeedbackEntry, Item},
+    notifications::{handle_assignment_transition_tx, AssignmentTransition},
     AppState,
 };
 
@@ -35,6 +36,8 @@ pub struct CreateFeedbackRequest {
 pub struct PromoteFeedbackRequest {
     pub item_type: Option<String>,
     pub column_id: Option<Uuid>,
+    pub assignee_user_id: Option<Uuid>,
+    pub assignee_team_id: Option<Uuid>,
     pub title: Option<String>,
     pub description: Option<String>,
     pub priority: Option<String>,
@@ -71,17 +74,7 @@ pub async fn list_feedback(
     Path(board_id): Path<Uuid>,
     Query(query): Query<ListFeedbackQuery>,
 ) -> AppResult<Json<Vec<FeedbackEntry>>> {
-    let board_exists: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM boards WHERE id = $1 AND organization_id = $2)",
-    )
-    .bind(board_id)
-    .bind(auth.organization_id)
-    .fetch_one(&state.db)
-    .await?;
-
-    if !board_exists {
-        return Err(AppError::NotFound("board not found".to_string()));
-    }
+    ensure_board_access(&state.db, &auth, board_id).await?;
 
     let entries = match query
         .status
@@ -163,17 +156,7 @@ pub async fn create_feedback(
         .filter(|s| !s.is_empty())
         .map(str::to_string);
 
-    let board_exists: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM boards WHERE id = $1 AND organization_id = $2)",
-    )
-    .bind(board_id)
-    .bind(auth.organization_id)
-    .fetch_one(&state.db)
-    .await?;
-
-    if !board_exists {
-        return Err(AppError::NotFound("board not found".to_string()));
-    }
+    ensure_board_access(&state.db, &auth, board_id).await?;
 
     let entry = sqlx::query_as::<_, FeedbackEntry>(
         r#"
@@ -208,6 +191,8 @@ pub async fn promote_feedback(
     let payload = payload.map(|Json(p)| p).unwrap_or(PromoteFeedbackRequest {
         item_type: None,
         column_id: None,
+        assignee_user_id: None,
+        assignee_team_id: None,
         title: None,
         description: None,
         priority: None,
@@ -255,6 +240,10 @@ pub async fn promote_feedback(
     .fetch_optional(&mut *tx)
     .await?
     .ok_or_else(|| AppError::NotFound("feedback entry not found".to_string()))?;
+
+    ensure_board_access(&mut *tx, &auth, entry.board_id)
+        .await
+        .map_err(|_| AppError::NotFound("feedback entry not found".to_string()))?;
 
     if entry.status == "linked" && entry.linked_item_id.is_some() {
         return Err(AppError::Conflict(
@@ -320,28 +309,62 @@ pub async fn promote_feedback(
     .fetch_one(&mut *tx)
     .await?;
 
+    if let Some(assignee_user_id) = payload.assignee_user_id {
+        let user_ok: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM organization_members WHERE organization_id = $1 AND user_id = $2)",
+        )
+        .bind(auth.organization_id)
+        .bind(assignee_user_id)
+        .fetch_one(&mut *tx)
+        .await?;
+        if !user_ok {
+            return Err(AppError::BadRequest(
+                "assignee_user_id does not belong to this organization".to_string(),
+            ));
+        }
+    }
+
+    if let Some(assignee_team_id) = payload.assignee_team_id {
+        let team_ok: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM teams WHERE id = $1 AND organization_id = $2)",
+        )
+        .bind(assignee_team_id)
+        .bind(auth.organization_id)
+        .fetch_one(&mut *tx)
+        .await?;
+        if !team_ok {
+            return Err(AppError::BadRequest(
+                "assignee_team_id does not belong to this organization".to_string(),
+            ));
+        }
+    }
+
     let item = sqlx::query_as::<_, Item>(
         r#"
         INSERT INTO items (
-            id, organization_id, board_id, column_id, item_type, title,
+            id, organization_id, board_id, column_id,
+            assignee_user_id, assignee_team_id, item_type, title,
             description, priority, severity, build_version, position,
             feedback_count, created_by, completed_at
         )
         VALUES (
-            $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 1, $12,
-            CASE WHEN $13 THEN now() ELSE NULL END
+            $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, 1, $14,
+            CASE WHEN $15 THEN now() ELSE NULL END
         )
         RETURNING
-            id, organization_id, board_id, column_id, sprint_id, item_type, title,
+            id, organization_id, board_id, column_id, sprint_id,
+            assignee_user_id, assignee_team_id, item_type, title,
             description, priority, severity, build_version, story_points,
             deal_value_cents, deal_contact, position, feedback_count,
-            created_by, completed_at, created_at, updated_at
+            created_by, completed_at, archived_at, created_at, updated_at
         "#,
     )
     .bind(Uuid::new_v4())
     .bind(auth.organization_id)
     .bind(entry.board_id)
     .bind(column_id)
+    .bind(payload.assignee_user_id)
+    .bind(payload.assignee_team_id)
     .bind(item_type)
     .bind(&title)
     .bind(&description)
@@ -368,6 +391,24 @@ pub async fn promote_feedback(
     .bind(feedback_id)
     .bind(auth.organization_id)
     .fetch_one(&mut *tx)
+    .await?;
+
+    handle_assignment_transition_tx(
+        &mut tx,
+        state.notification_sink.as_ref(),
+        AssignmentTransition {
+            organization_id: auth.organization_id,
+            board_id: item.board_id,
+            item_id: item.id,
+            item_title: &item.title,
+            actor_user_id: auth.user_id,
+            actor_display_name: &auth.display_name,
+            prev_team_id: None,
+            prev_user_id: None,
+            next_team_id: item.assignee_team_id,
+            next_user_id: item.assignee_user_id,
+        },
+    )
     .await?;
 
     tx.commit().await?;
@@ -405,13 +446,18 @@ pub async fn link_feedback(
     .await?
     .ok_or_else(|| AppError::NotFound("feedback entry not found".to_string()))?;
 
+    ensure_board_access(&mut *tx, &auth, entry.board_id)
+        .await
+        .map_err(|_| AppError::NotFound("feedback entry not found".to_string()))?;
+
     let target_item = sqlx::query_as::<_, Item>(
         r#"
         SELECT
-            id, organization_id, board_id, column_id, sprint_id, item_type, title,
+            id, organization_id, board_id, column_id, sprint_id,
+            assignee_user_id, assignee_team_id, item_type, title,
             description, priority, severity, build_version, story_points,
             deal_value_cents, deal_contact, position, feedback_count,
-            created_by, completed_at, created_at, updated_at
+            created_by, completed_at, archived_at, created_at, updated_at
         FROM items
         WHERE id = $1 AND organization_id = $2
         FOR UPDATE
@@ -461,10 +507,11 @@ pub async fn link_feedback(
             updated_at = now()
         WHERE id = $1 AND organization_id = $2
         RETURNING
-            id, organization_id, board_id, column_id, sprint_id, item_type, title,
+            id, organization_id, board_id, column_id, sprint_id,
+            assignee_user_id, assignee_team_id, item_type, title,
             description, priority, severity, build_version, story_points,
             deal_value_cents, deal_contact, position, feedback_count,
-            created_by, completed_at, created_at, updated_at
+            created_by, completed_at, archived_at, created_at, updated_at
         "#,
     )
     .bind(target_item.id)
@@ -519,6 +566,10 @@ pub async fn dismiss_feedback(
     .await?
     .ok_or_else(|| AppError::NotFound("feedback entry not found".to_string()))?;
 
+    ensure_board_access(&mut *tx, &auth, entry.board_id)
+        .await
+        .map_err(|_| AppError::NotFound("feedback entry not found".to_string()))?;
+
     let mut updated_item = None;
     if entry.status == "linked" {
         if let Some(prev_item_id) = entry.linked_item_id {
@@ -529,10 +580,11 @@ pub async fn dismiss_feedback(
                     updated_at = now()
                 WHERE id = $1 AND organization_id = $2
                 RETURNING
-                    id, organization_id, board_id, column_id, sprint_id, item_type, title,
+                    id, organization_id, board_id, column_id, sprint_id,
+                    assignee_user_id, assignee_team_id, item_type, title,
                     description, priority, severity, build_version, story_points,
                     deal_value_cents, deal_contact, position, feedback_count,
-                    created_by, completed_at, created_at, updated_at
+                    created_by, completed_at, archived_at, created_at, updated_at
                 "#,
             )
             .bind(prev_item_id)

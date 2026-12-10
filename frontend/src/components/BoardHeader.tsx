@@ -1,11 +1,12 @@
 import { useMemo } from 'react';
-import { Activity, Calendar, Settings, TrendingDown } from 'lucide-react';
-import type { BoardStateResponse, BurndownResponse, Sprint } from '../types';
+import { Activity, Calendar, FileText, Lock, Settings, TrendingDown } from 'lucide-react';
+import type { BoardStateResponse, BurndownResponse, Sprint, TeamWithMembers } from '../types';
 import { BurndownChart } from './BurndownChart';
 
 interface BoardHeaderProps {
   boardState: BoardStateResponse;
   sprints: Sprint[];
+  teams: TeamWithMembers[];
   selectedSprintId: string;
   burndown: BurndownResponse | null;
   showBurndown: boolean;
@@ -13,6 +14,7 @@ interface BoardHeaderProps {
   onSelectSprint: (sprintId: string) => void;
   onToggleBurndown: () => void;
   onOpenSprintManager: () => void;
+  onOpenReleaseNotes: () => void;
   onOpenSettings: () => void;
   onToggleGamification: (enabled: boolean) => Promise<void>;
 }
@@ -20,6 +22,7 @@ interface BoardHeaderProps {
 export function BoardHeader({
   boardState,
   sprints,
+  teams,
   selectedSprintId,
   burndown,
   showBurndown,
@@ -27,6 +30,7 @@ export function BoardHeader({
   onSelectSprint,
   onToggleBurndown,
   onOpenSprintManager,
+  onOpenReleaseNotes,
   onOpenSettings,
   onToggleGamification,
 }: BoardHeaderProps) {
@@ -73,14 +77,35 @@ export function BoardHeader({
     return sprints.find((s) => s.status === 'active') ?? sprints[0] ?? null;
   }, [sprints, selectedSprintId]);
 
+  const restrictedTeamNames = useMemo(() => {
+    if (!board.allowed_team_ids || board.allowed_team_ids.length === 0) {
+      return [];
+    }
+    const nameById = new Map(teams.map((t) => [t.id, t.name]));
+    return board.allowed_team_ids
+      .map((id) => nameById.get(id))
+      .filter((name): name is string => Boolean(name));
+  }, [board.allowed_team_ids, teams]);
+
   return (
     <div className="border-b border-slate-200/80 dark:border-slate-700/70 bg-white/70 dark:bg-[#232A33]/70">
       <div className="mx-auto max-w-[1600px] px-4 sm:px-6 py-3">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="min-w-0">
-            <h1 className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
-              {board.name}
-            </h1>
+            <div className="flex flex-wrap items-center gap-2">
+              <h1 className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
+                {board.name}
+              </h1>
+              {restrictedTeamNames.length > 0 && (
+                <span
+                  title="Visible only to members of these teams plus org Owners & Admins"
+                  className="inline-flex items-center gap-1 rounded-full border border-[#C59B27]/40 bg-[#C59B27]/10 dark:bg-[#D4AF37]/15 px-2 py-0.5 text-[10px] font-semibold text-[#8c6b12] dark:text-[#D4AF37]"
+                >
+                  <Lock className="h-2.5 w-2.5" />
+                  {restrictedTeamNames.join(', ')} only
+                </span>
+              )}
+            </div>
             {board.description && (
               <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
                 {board.description}
@@ -132,8 +157,18 @@ export function BoardHeader({
 
             <button
               type="button"
+              onClick={onOpenReleaseNotes}
+              title="Export Markdown Release Notes"
+              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-600 bg-[#F8F9FA] dark:bg-[#1E242B] hover:border-[#C59B27]/70 px-2.5 py-1 text-xs font-medium text-slate-700 dark:text-slate-200 transition-colors"
+            >
+              <FileText className="h-3.5 w-3.5 text-slate-500 dark:text-slate-400" />
+              <span className="hidden md:inline">Release Notes</span>
+            </button>
+
+            <button
+              type="button"
               onClick={onOpenSettings}
-              title="Board settings & Intake Tokens"
+              title="Board settings, Custom Columns & Intake Tokens"
               className="inline-flex items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-600 bg-[#F8F9FA] dark:bg-[#1E242B] hover:border-[#C59B27]/70 px-2.5 py-1 text-xs font-medium text-slate-700 dark:text-slate-200 transition-colors"
             >
               <Settings className="h-3.5 w-3.5 text-slate-500 dark:text-slate-400" />

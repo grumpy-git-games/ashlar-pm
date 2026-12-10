@@ -1,17 +1,22 @@
 import { useSortable } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
 import {
+  Archive,
   Briefcase,
   Bug,
   CheckSquare,
   DollarSign,
   Mail,
   MessageSquare,
+  User,
+  Users,
 } from 'lucide-react';
 import type { Item, ItemType, Priority } from '../types';
 
 interface KanbanCardProps {
   item: Item;
+  assigneeName?: string;
+  teamName?: string;
   onClick?: (item: Item) => void;
   isOverlay?: boolean;
 }
@@ -57,7 +62,13 @@ function formatDealValue(cents: number): string {
   }).format(dollars);
 }
 
-export function KanbanCard({ item, onClick, isOverlay }: KanbanCardProps) {
+export function KanbanCard({
+  item,
+  assigneeName,
+  teamName,
+  onClick,
+  isOverlay,
+}: KanbanCardProps) {
   const {
     attributes,
     listeners,
@@ -84,6 +95,7 @@ export function KanbanCard({ item, onClick, isOverlay }: KanbanCardProps) {
   const hasDealInfo =
     item.item_type === 'deal' &&
     (item.deal_value_cents !== null || Boolean(item.deal_contact));
+  const hasAssignments = Boolean(teamName) || Boolean(assigneeName);
   const hasFooterMeta =
     Boolean(item.severity) ||
     Boolean(item.build_version) ||
@@ -98,16 +110,24 @@ export function KanbanCard({ item, onClick, isOverlay }: KanbanCardProps) {
       {...listeners}
       onClick={() => onClick?.(item)}
       className={`group cursor-grab active:cursor-grabbing rounded-lg border border-slate-200 dark:border-slate-700/90 bg-white dark:bg-[#2A323D] p-3 shadow-sm hover:border-[#C59B27]/70 dark:hover:border-[#D4AF37]/70 transition-colors ${
-        isDragging ? 'opacity-40' : 'opacity-100'
+        isDragging ? 'opacity-40' : item.archived_at ? 'opacity-70' : 'opacity-100'
       } ${isOverlay ? 'shadow-xl ring-2 ring-[#C59B27]/60' : ''}`}
     >
       <div className="flex items-center justify-between gap-2 mb-2">
-        <span
-          className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide ${typeInfo.badgeClass}`}
-        >
-          <TypeIcon className="h-3 w-3" />
-          {typeInfo.label}
-        </span>
+        <div className="flex items-center gap-1.5">
+          <span
+            className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide ${typeInfo.badgeClass}`}
+          >
+            <TypeIcon className="h-3 w-3" />
+            {typeInfo.label}
+          </span>
+          {item.archived_at && (
+            <span className="inline-flex items-center gap-0.5 rounded bg-slate-200 dark:bg-slate-700 px-1.5 py-0.5 text-[10px] font-medium text-slate-600 dark:text-slate-300">
+              <Archive className="h-2.5 w-2.5" />
+              Archived
+            </span>
+          )}
+        </div>
 
         <span
           className={`rounded px-1.5 py-0.5 text-[10px] font-semibold capitalize ${PRIORITY_BADGE[item.priority]}`}
@@ -124,6 +144,29 @@ export function KanbanCard({ item, onClick, isOverlay }: KanbanCardProps) {
         <p className="text-xs text-slate-500 dark:text-slate-400 line-clamp-2 mb-2">
           {item.description}
         </p>
+      )}
+
+      {hasAssignments && (
+        <div className="mt-2 flex flex-wrap items-center gap-1.5">
+          {teamName && (
+            <span className="inline-flex items-center gap-1 rounded-full border border-slate-200 dark:border-slate-700 bg-[#F8F9FA] dark:bg-[#1E242B] px-2 py-0.5 text-[10px] font-medium text-slate-700 dark:text-slate-300">
+              <Users className="h-2.5 w-2.5 text-[#C59B27] dark:text-[#D4AF37]" />
+              {teamName}
+            </span>
+          )}
+          {assigneeName ? (
+            <span className="inline-flex items-center gap-1 rounded-full border border-slate-200 dark:border-slate-700 bg-[#F8F9FA] dark:bg-[#1E242B] px-2 py-0.5 text-[10px] font-medium text-slate-700 dark:text-slate-200">
+              <User className="h-2.5 w-2.5 text-slate-400" />
+              {assigneeName}
+            </span>
+          ) : (
+            teamName && (
+              <span className="inline-flex items-center rounded-full bg-[#C59B27]/15 dark:bg-[#D4AF37]/20 px-2 py-0.5 text-[10px] font-semibold text-[#8c6b12] dark:text-[#D4AF37]">
+                Needs Assignee
+              </span>
+            )
+          )}
+        </div>
       )}
 
       {hasDealInfo && (

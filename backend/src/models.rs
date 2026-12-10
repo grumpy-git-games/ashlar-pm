@@ -1,5 +1,6 @@
 use chrono::{DateTime, NaiveDate, Utc};
 use serde::Serialize;
+use serde_json::Value;
 use sqlx::FromRow;
 use uuid::Uuid;
 
@@ -26,6 +27,7 @@ pub struct Board {
     pub name: String,
     pub description: Option<String>,
     pub gamification_enabled: bool,
+    pub allowed_team_ids: Vec<Uuid>,
     pub created_at: DateTime<Utc>,
 }
 
@@ -46,6 +48,8 @@ pub struct Item {
     pub board_id: Uuid,
     pub column_id: Uuid,
     pub sprint_id: Option<Uuid>,
+    pub assignee_user_id: Option<Uuid>,
+    pub assignee_team_id: Option<Uuid>,
     pub item_type: String,
     pub title: String,
     pub description: Option<String>,
@@ -59,6 +63,7 @@ pub struct Item {
     pub feedback_count: i32,
     pub created_by: Option<Uuid>,
     pub completed_at: Option<DateTime<Utc>>,
+    pub archived_at: Option<DateTime<Utc>>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -94,6 +99,96 @@ pub struct BoardIntakeToken {
     pub board_id: Uuid,
     pub label: String,
     pub is_active: bool,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, FromRow)]
+pub struct OrganizationMembership {
+    pub id: Uuid,
+    pub name: String,
+    pub slug: String,
+    pub role: String,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, FromRow)]
+pub struct OrgMember {
+    pub user_id: Uuid,
+    pub email: String,
+    pub display_name: String,
+    pub role: String,
+}
+
+#[derive(Debug, Clone, Serialize, FromRow)]
+pub struct OrganizationInvite {
+    pub id: Uuid,
+    pub organization_id: Uuid,
+    pub email: String,
+    pub role: String,
+    pub invited_by: Option<Uuid>,
+    pub expires_at: DateTime<Utc>,
+    pub accepted_at: Option<DateTime<Utc>>,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, FromRow)]
+pub struct OrganizationEvent {
+    pub seq: i64,
+    pub id: Uuid,
+    pub organization_id: Uuid,
+    pub event_type: String,
+    pub actor_user_id: Option<Uuid>,
+    pub item_id: Option<Uuid>,
+    pub team_id: Option<Uuid>,
+    pub payload: Value,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, FromRow)]
+pub struct Team {
+    pub id: Uuid,
+    pub organization_id: Uuid,
+    pub name: String,
+    pub description: Option<String>,
+    pub leader_user_id: Option<Uuid>,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, FromRow)]
+pub struct NotificationRecord {
+    pub id: Uuid,
+    pub organization_id: Uuid,
+    pub user_id: Uuid,
+    pub event_type: String,
+    pub item_id: Option<Uuid>,
+    pub team_id: Option<Uuid>,
+    pub title: String,
+    pub body: Option<String>,
+    pub payload: Value,
+    pub read_at: Option<DateTime<Utc>>,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, FromRow)]
+pub struct NotificationPreference {
+    pub organization_id: Uuid,
+    pub user_id: Uuid,
+    pub event_type: String,
+    pub in_app_enabled: bool,
+    pub email_enabled: bool,
+    pub chat_enabled: bool,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, FromRow)]
+pub struct ItemComment {
+    pub id: Uuid,
+    pub organization_id: Uuid,
+    pub item_id: Uuid,
+    pub author_id: Option<Uuid>,
+    pub author_display_name: Option<String>,
+    pub author_email: Option<String>,
+    pub body: String,
     pub created_at: DateTime<Utc>,
 }
 

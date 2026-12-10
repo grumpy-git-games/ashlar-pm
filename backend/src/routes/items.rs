@@ -7,9 +7,10 @@ use serde::Deserialize;
 use uuid::Uuid;
 
 use crate::{
-    auth::AuthUser,
+    auth::{ensure_board_access, AuthUser},
     error::{AppError, AppResult},
-    models::Item,
+    models::{FeedbackEntry, Item},
+    notifications::{handle_assignment_transition_tx, AssignmentTransition},
     routes::sprints::recalculate_active_sprint_snapshot,
     AppState,
 };
@@ -22,6 +23,8 @@ const VALID_SEVERITIES: &[&str] = &["cosmetic", "minor", "major", "blocker"];
 pub struct CreateItemRequest {
     pub column_id: Option<Uuid>,
     pub sprint_id: Option<Uuid>,
+    pub assignee_user_id: Option<Uuid>,
+    pub assignee_team_id: Option<Uuid>,
     pub item_type: Option<String>,
     pub title: String,
     pub description: Option<String>,
@@ -36,6 +39,8 @@ pub struct CreateItemRequest {
 #[derive(Deserialize)]
 pub struct UpdateItemRequest {
     pub sprint_id: Option<Option<Uuid>>,
+    pub assignee_user_id: Option<Option<Uuid>>,
+    pub assignee_team_id: Option<Option<Uuid>>,
     pub item_type: Option<String>,
     pub title: Option<String>,
     pub description: Option<Option<String>>,
@@ -130,17 +135,7 @@ pub async fn create_item(
 
     let mut tx = state.db.begin().await?;
 
-    let board_exists: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM boards WHERE id = $1 AND organization_id = $2)",
-    )
-    .bind(board_id)
-    .bind(auth.organization_id)
-    .fetch_one(&mut *tx)
-    .await?;
-
-    if !board_exists {
-        return Err(AppError::NotFound("board not found".to_string()));
-    }
+    ensure_board_access(&mut *tx, &auth, board_id).await?;
 
     if let Some(sprint_id) = payload.sprint_id {
         let sprint_ok: bool = sqlx::query_scalar(
@@ -154,6 +149,36 @@ pub async fn create_item(
         if !sprint_ok {
             return Err(AppError::BadRequest(
                 "sprint does not belong to this board".to_string(),
+            ));
+        }
+    }
+
+    if let Some(assignee_user_id) = payload.assignee_user_id {
+        let user_ok: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM organization_members WHERE organization_id = $1 AND user_id = $2)",
+        )
+        .bind(auth.organization_id)
+        .bind(assignee_user_id)
+        .fetch_one(&mut *tx)
+        .await?;
+        if !user_ok {
+            return Err(AppError::BadRequest(
+                "assignee_user_id does not belong to this organization".to_string(),
+            ));
+        }
+    }
+
+    if let Some(assignee_team_id) = payload.assignee_team_id {
+        let team_ok: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM teams WHERE id = $1 AND organization_id = $2)",
+        )
+        .bind(assignee_team_id)
+        .bind(auth.organization_id)
+        .fetch_one(&mut *tx)
+        .await?;
+        if !team_ok {
+            return Err(AppError::BadRequest(
+                "assignee_team_id does not belong to this organization".to_string(),
             ));
         }
     }
@@ -203,19 +228,23 @@ pub async fn create_item(
     let item = sqlx::query_as::<_, Item>(
         r#"
         INSERT INTO items (
-            id, organization_id, board_id, column_id, sprint_id, item_type, title,
+            id, organization_id, board_id, column_id, sprint_id,
+            assignee_user_id, assignee_team_id, item_type, title,
             description, priority, severity, build_version, story_points,
             deal_value_cents, deal_contact, position, created_by, completed_at
         )
         VALUES (
-            $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16,
-            CASE WHEN $17 THEN now() ELSE NULL END
+            $1, $2, $3, $4, $5, $6, $7, $8, $9,
+            $10, $11, $12, $13, $14,
+            $15, $16, $17, $18,
+            CASE WHEN $19 THEN now() ELSE NULL END
         )
         RETURNING
-            id, organization_id, board_id, column_id, sprint_id, item_type, title,
+            id, organization_id, board_id, column_id, sprint_id,
+            assignee_user_id, assignee_team_id, item_type, title,
             description, priority, severity, build_version, story_points,
             deal_value_cents, deal_contact, position, feedback_count,
-            created_by, completed_at, created_at, updated_at
+            created_by, completed_at, archived_at, created_at, updated_at
         "#,
     )
     .bind(Uuid::new_v4())
@@ -223,6 +252,8 @@ pub async fn create_item(
     .bind(board_id)
     .bind(column_id)
     .bind(payload.sprint_id)
+    .bind(payload.assignee_user_id)
+    .bind(payload.assignee_team_id)
     .bind(item_type)
     .bind(&title)
     .bind(&description)
@@ -242,6 +273,24 @@ pub async fn create_item(
         recalculate_active_sprint_snapshot(&mut tx, auth.organization_id, sprint_id).await?;
     }
 
+    handle_assignment_transition_tx(
+        &mut tx,
+        state.notification_sink.as_ref(),
+        AssignmentTransition {
+            organization_id: auth.organization_id,
+            board_id: item.board_id,
+            item_id: item.id,
+            item_title: &item.title,
+            actor_user_id: auth.user_id,
+            actor_display_name: &auth.display_name,
+            prev_team_id: None,
+            prev_user_id: None,
+            next_team_id: item.assignee_team_id,
+            next_user_id: item.assignee_user_id,
+        },
+    )
+    .await?;
+
     tx.commit().await?;
 
     Ok((StatusCode::CREATED, Json(item)))
@@ -258,10 +307,11 @@ pub async fn update_item(
     let existing = sqlx::query_as::<_, Item>(
         r#"
         SELECT
-            id, organization_id, board_id, column_id, sprint_id, item_type, title,
+            id, organization_id, board_id, column_id, sprint_id,
+            assignee_user_id, assignee_team_id, item_type, title,
             description, priority, severity, build_version, story_points,
             deal_value_cents, deal_contact, position, feedback_count,
-            created_by, completed_at, created_at, updated_at
+            created_by, completed_at, archived_at, created_at, updated_at
         FROM items
         WHERE id = $1 AND organization_id = $2
         FOR UPDATE
@@ -272,6 +322,10 @@ pub async fn update_item(
     .fetch_optional(&mut *tx)
     .await?
     .ok_or_else(|| AppError::NotFound("item not found".to_string()))?;
+
+    ensure_board_access(&mut *tx, &auth, existing.board_id)
+        .await
+        .map_err(|_| AppError::NotFound("item not found".to_string()))?;
 
     let next_title = match payload.title {
         Some(t) => {
@@ -343,6 +397,46 @@ pub async fn update_item(
         None => existing.sprint_id,
     };
 
+    let next_assignee_user_id = match payload.assignee_user_id {
+        Some(Some(uid)) => {
+            let user_ok: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM organization_members WHERE organization_id = $1 AND user_id = $2)",
+            )
+            .bind(auth.organization_id)
+            .bind(uid)
+            .fetch_one(&mut *tx)
+            .await?;
+            if !user_ok {
+                return Err(AppError::BadRequest(
+                    "assignee_user_id does not belong to this organization".to_string(),
+                ));
+            }
+            Some(uid)
+        }
+        Some(None) => None,
+        None => existing.assignee_user_id,
+    };
+
+    let next_assignee_team_id = match payload.assignee_team_id {
+        Some(Some(tid)) => {
+            let team_ok: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM teams WHERE id = $1 AND organization_id = $2)",
+            )
+            .bind(tid)
+            .bind(auth.organization_id)
+            .fetch_one(&mut *tx)
+            .await?;
+            if !team_ok {
+                return Err(AppError::BadRequest(
+                    "assignee_team_id does not belong to this organization".to_string(),
+                ));
+            }
+            Some(tid)
+        }
+        Some(None) => None,
+        None => existing.assignee_team_id,
+    };
+
     let next_story_points = match payload.story_points {
         Some(Some(pts)) => {
             if pts < 0 {
@@ -383,25 +477,30 @@ pub async fn update_item(
         UPDATE items
         SET
             sprint_id = $1,
-            item_type = $2,
-            title = $3,
-            description = $4,
-            priority = $5,
-            severity = $6,
-            build_version = $7,
-            story_points = $8,
-            deal_value_cents = $9,
-            deal_contact = $10,
+            assignee_user_id = $2,
+            assignee_team_id = $3,
+            item_type = $4,
+            title = $5,
+            description = $6,
+            priority = $7,
+            severity = $8,
+            build_version = $9,
+            story_points = $10,
+            deal_value_cents = $11,
+            deal_contact = $12,
             updated_at = now()
-        WHERE id = $11 AND organization_id = $12
+        WHERE id = $13 AND organization_id = $14
         RETURNING
-            id, organization_id, board_id, column_id, sprint_id, item_type, title,
+            id, organization_id, board_id, column_id, sprint_id,
+            assignee_user_id, assignee_team_id, item_type, title,
             description, priority, severity, build_version, story_points,
             deal_value_cents, deal_contact, position, feedback_count,
-            created_by, completed_at, created_at, updated_at
+            created_by, completed_at, archived_at, created_at, updated_at
         "#,
     )
     .bind(next_sprint_id)
+    .bind(next_assignee_user_id)
+    .bind(next_assignee_team_id)
     .bind(&next_item_type)
     .bind(&next_title)
     .bind(&next_description)
@@ -428,6 +527,24 @@ pub async fn update_item(
         }
     }
 
+    handle_assignment_transition_tx(
+        &mut tx,
+        state.notification_sink.as_ref(),
+        AssignmentTransition {
+            organization_id: auth.organization_id,
+            board_id: updated.board_id,
+            item_id: updated.id,
+            item_title: &updated.title,
+            actor_user_id: auth.user_id,
+            actor_display_name: &auth.display_name,
+            prev_team_id: existing.assignee_team_id,
+            prev_user_id: existing.assignee_user_id,
+            next_team_id: updated.assignee_team_id,
+            next_user_id: updated.assignee_user_id,
+        },
+    )
+    .await?;
+
     tx.commit().await?;
 
     Ok(Json(updated))
@@ -450,10 +567,11 @@ pub async fn move_item(
     let item = sqlx::query_as::<_, Item>(
         r#"
         SELECT
-            id, organization_id, board_id, column_id, sprint_id, item_type, title,
+            id, organization_id, board_id, column_id, sprint_id,
+            assignee_user_id, assignee_team_id, item_type, title,
             description, priority, severity, build_version, story_points,
             deal_value_cents, deal_contact, position, feedback_count,
-            created_by, completed_at, created_at, updated_at
+            created_by, completed_at, archived_at, created_at, updated_at
         FROM items
         WHERE id = $1 AND organization_id = $2
         FOR UPDATE
@@ -464,6 +582,10 @@ pub async fn move_item(
     .fetch_optional(&mut *tx)
     .await?
     .ok_or_else(|| AppError::NotFound("item not found".to_string()))?;
+
+    ensure_board_access(&mut *tx, &auth, item.board_id)
+        .await
+        .map_err(|_| AppError::NotFound("item not found".to_string()))?;
 
     let target_is_done: bool = sqlx::query_scalar(
         r#"
@@ -661,10 +783,11 @@ pub async fn move_item(
     let moved = sqlx::query_as::<_, Item>(
         r#"
         SELECT
-            id, organization_id, board_id, column_id, sprint_id, item_type, title,
+            id, organization_id, board_id, column_id, sprint_id,
+            assignee_user_id, assignee_team_id, item_type, title,
             description, priority, severity, build_version, story_points,
             deal_value_cents, deal_contact, position, feedback_count,
-            created_by, completed_at, created_at, updated_at
+            created_by, completed_at, archived_at, created_at, updated_at
         FROM items
         WHERE id = $1 AND organization_id = $2
         "#,
@@ -677,4 +800,209 @@ pub async fn move_item(
     tx.commit().await?;
 
     Ok(Json(moved))
+}
+
+pub async fn list_item_feedback(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(item_id): Path<Uuid>,
+) -> AppResult<Json<Vec<FeedbackEntry>>> {
+    let board_id: Option<Uuid> =
+        sqlx::query_scalar("SELECT board_id FROM items WHERE id = $1 AND organization_id = $2")
+            .bind(item_id)
+            .bind(auth.organization_id)
+            .fetch_optional(&state.db)
+            .await?;
+
+    let board_id = board_id.ok_or_else(|| AppError::NotFound("item not found".to_string()))?;
+    ensure_board_access(&state.db, &auth, board_id)
+        .await
+        .map_err(|_| AppError::NotFound("item not found".to_string()))?;
+
+    let entries = sqlx::query_as::<_, FeedbackEntry>(
+        r#"
+        SELECT
+            id, organization_id, board_id, linked_item_id, status,
+            source, reporter_label, summary, details, created_at
+        FROM feedback_entries
+        WHERE linked_item_id = $1 AND organization_id = $2
+        ORDER BY created_at DESC
+        "#,
+    )
+    .bind(item_id)
+    .bind(auth.organization_id)
+    .fetch_all(&state.db)
+    .await?;
+
+    Ok(Json(entries))
+}
+
+pub async fn archive_item(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(item_id): Path<Uuid>,
+) -> AppResult<Json<Item>> {
+    let mut tx = state.db.begin().await?;
+
+    let board_id: Option<Uuid> = sqlx::query_scalar(
+        "SELECT board_id FROM items WHERE id = $1 AND organization_id = $2 FOR UPDATE",
+    )
+    .bind(item_id)
+    .bind(auth.organization_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let board_id = board_id.ok_or_else(|| AppError::NotFound("item not found".to_string()))?;
+    ensure_board_access(&mut *tx, &auth, board_id)
+        .await
+        .map_err(|_| AppError::NotFound("item not found".to_string()))?;
+
+    let item = sqlx::query_as::<_, Item>(
+        r#"
+        UPDATE items
+        SET archived_at = COALESCE(archived_at, now()), updated_at = now()
+        WHERE id = $1 AND organization_id = $2
+        RETURNING
+            id, organization_id, board_id, column_id, sprint_id,
+            assignee_user_id, assignee_team_id, item_type, title,
+            description, priority, severity, build_version, story_points,
+            deal_value_cents, deal_contact, position, feedback_count,
+            created_by, completed_at, archived_at, created_at, updated_at
+        "#,
+    )
+    .bind(item_id)
+    .bind(auth.organization_id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or_else(|| AppError::NotFound("item not found".to_string()))?;
+
+    if let Some(sprint_id) = item.sprint_id {
+        recalculate_active_sprint_snapshot(&mut tx, auth.organization_id, sprint_id).await?;
+    }
+
+    tx.commit().await?;
+    Ok(Json(item))
+}
+
+pub async fn restore_item(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(item_id): Path<Uuid>,
+) -> AppResult<Json<Item>> {
+    let mut tx = state.db.begin().await?;
+
+    let board_id: Option<Uuid> = sqlx::query_scalar(
+        "SELECT board_id FROM items WHERE id = $1 AND organization_id = $2 FOR UPDATE",
+    )
+    .bind(item_id)
+    .bind(auth.organization_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let board_id = board_id.ok_or_else(|| AppError::NotFound("item not found".to_string()))?;
+    ensure_board_access(&mut *tx, &auth, board_id)
+        .await
+        .map_err(|_| AppError::NotFound("item not found".to_string()))?;
+
+    let item = sqlx::query_as::<_, Item>(
+        r#"
+        UPDATE items
+        SET archived_at = NULL, updated_at = now()
+        WHERE id = $1 AND organization_id = $2
+        RETURNING
+            id, organization_id, board_id, column_id, sprint_id,
+            assignee_user_id, assignee_team_id, item_type, title,
+            description, priority, severity, build_version, story_points,
+            deal_value_cents, deal_contact, position, feedback_count,
+            created_by, completed_at, archived_at, created_at, updated_at
+        "#,
+    )
+    .bind(item_id)
+    .bind(auth.organization_id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or_else(|| AppError::NotFound("item not found".to_string()))?;
+
+    if let Some(sprint_id) = item.sprint_id {
+        recalculate_active_sprint_snapshot(&mut tx, auth.organization_id, sprint_id).await?;
+    }
+
+    tx.commit().await?;
+    Ok(Json(item))
+}
+
+pub async fn delete_item(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(item_id): Path<Uuid>,
+) -> AppResult<StatusCode> {
+    let mut tx = state.db.begin().await?;
+
+    let existing: Option<(Uuid, Uuid, Option<Uuid>)> = sqlx::query_as(
+        r#"
+        SELECT board_id, column_id, sprint_id
+        FROM items
+        WHERE id = $1 AND organization_id = $2
+        FOR UPDATE
+        "#,
+    )
+    .bind(item_id)
+    .bind(auth.organization_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+
+    let (board_id, column_id, sprint_id) =
+        existing.ok_or_else(|| AppError::NotFound("item not found".to_string()))?;
+
+    ensure_board_access(&mut *tx, &auth, board_id)
+        .await
+        .map_err(|_| AppError::NotFound("item not found".to_string()))?;
+
+    // Return any linked feedback entries back to untriaged triage queue.
+    sqlx::query(
+        r#"
+        UPDATE feedback_entries
+        SET status = 'untriaged', linked_item_id = NULL
+        WHERE linked_item_id = $1 AND organization_id = $2
+        "#,
+    )
+    .bind(item_id)
+    .bind(auth.organization_id)
+    .execute(&mut *tx)
+    .await?;
+
+    sqlx::query("DELETE FROM items WHERE id = $1 AND organization_id = $2")
+        .bind(item_id)
+        .bind(auth.organization_id)
+        .execute(&mut *tx)
+        .await?;
+
+    // Compact remaining positions in the column.
+    let remaining_ids: Vec<Uuid> = sqlx::query_scalar(
+        r#"
+        SELECT id
+        FROM items
+        WHERE column_id = $1 AND organization_id = $2
+        ORDER BY position ASC, created_at ASC
+        FOR UPDATE
+        "#,
+    )
+    .bind(column_id)
+    .bind(auth.organization_id)
+    .fetch_all(&mut *tx)
+    .await?;
+
+    for (idx, id) in remaining_ids.into_iter().enumerate() {
+        sqlx::query("UPDATE items SET position = $1 WHERE id = $2 AND organization_id = $3")
+            .bind(idx as i32)
+            .bind(id)
+            .bind(auth.organization_id)
+            .execute(&mut *tx)
+            .await?;
+    }
+
+    if let Some(sid) = sprint_id {
+        recalculate_active_sprint_snapshot(&mut tx, auth.organization_id, sid).await?;
+    }
+
+    tx.commit().await?;
+    Ok(StatusCode::NO_CONTENT)
 }

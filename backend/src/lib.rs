@@ -2,11 +2,16 @@ pub mod auth;
 pub mod config;
 pub mod demo;
 pub mod error;
+pub mod events;
 pub mod models;
+pub mod notifications;
 pub mod rate_limit;
 pub mod routes;
 
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use axum::{
     http::StatusCode,
@@ -20,7 +25,12 @@ use tower_http::{
     trace::TraceLayer,
 };
 
-use crate::{config::AppConfig, rate_limit::IntakeRateLimiter};
+use crate::{
+    config::AppConfig,
+    events::{InviteDelivery, NoopInviteDelivery},
+    notifications::{InAppDbSink, NotificationSink},
+    rate_limit::IntakeRateLimiter,
+};
 
 #[derive(Clone)]
 pub struct AppState {
@@ -29,6 +39,8 @@ pub struct AppState {
     pub intake_rate_limiter: IntakeRateLimiter,
     pub seed_demo_data: bool,
     pub trust_proxy_headers: bool,
+    pub invite_delivery: Arc<dyn InviteDelivery>,
+    pub notification_sink: Arc<dyn NotificationSink>,
 }
 
 impl AppState {
@@ -39,6 +51,8 @@ impl AppState {
             intake_rate_limiter: IntakeRateLimiter::default(),
             seed_demo_data: false,
             trust_proxy_headers: false,
+            invite_delivery: Arc::new(NoopInviteDelivery),
+            notification_sink: Arc::new(InAppDbSink),
         }
     }
 
@@ -87,15 +101,84 @@ pub fn build_router_with_static(state: AppState, static_dir: Option<&Path>) -> R
         .route("/auth/login", post(routes::auth::login))
         .route("/auth/logout", post(routes::auth::logout))
         .route("/auth/me", get(routes::auth::me))
+        .route("/auth/switch-org", post(routes::orgs::switch_org))
+        .route("/auth/accept-invite", post(routes::orgs::accept_invite))
+        .route("/orgs", get(routes::orgs::list_orgs))
+        .route("/org/members", get(routes::orgs::list_members))
+        .route(
+            "/org/members/{user_id}",
+            patch(routes::orgs::update_member_role).delete(routes::orgs::remove_member),
+        )
+        .route(
+            "/org/invites",
+            get(routes::orgs::list_invites).post(routes::orgs::create_invite),
+        )
+        .route("/org/invites/{id}", delete(routes::orgs::revoke_invite))
+        .route("/org/events", get(routes::orgs::list_org_events))
+        .route(
+            "/teams",
+            get(routes::teams::list_teams).post(routes::teams::create_team),
+        )
+        .route(
+            "/teams/{id}",
+            patch(routes::teams::update_team).delete(routes::teams::delete_team),
+        )
+        .route("/teams/{id}/members", post(routes::teams::add_team_member))
+        .route(
+            "/teams/{id}/members/{user_id}",
+            delete(routes::teams::remove_team_member),
+        )
+        .route("/teams/{id}/triage", get(routes::teams::list_team_triage))
+        .route(
+            "/notifications",
+            get(routes::notifications::list_notifications),
+        )
+        .route(
+            "/notifications/read-all",
+            post(routes::notifications::mark_all_notifications_read),
+        )
+        .route(
+            "/notifications/preferences",
+            get(routes::notifications::get_preferences)
+                .patch(routes::notifications::update_preferences),
+        )
+        .route(
+            "/notifications/{id}/read",
+            post(routes::notifications::mark_notification_read),
+        )
         .route(
             "/boards",
             get(routes::boards::list_boards).post(routes::boards::create_board),
         )
         .route("/boards/{id}", patch(routes::boards::update_board))
         .route("/boards/{id}/state", get(routes::boards::get_board_state))
+        .route(
+            "/boards/{id}/release-notes",
+            get(routes::boards::get_release_notes),
+        )
+        .route("/boards/{id}/columns", post(routes::columns::create_column))
+        .route(
+            "/columns/{id}",
+            patch(routes::columns::update_column).delete(routes::columns::delete_column),
+        )
+        .route("/columns/{id}/move", post(routes::columns::move_column))
         .route("/boards/{id}/items", post(routes::items::create_item))
-        .route("/items/{id}", patch(routes::items::update_item))
+        .route(
+            "/items/{id}",
+            patch(routes::items::update_item).delete(routes::items::delete_item),
+        )
         .route("/items/{id}/move", post(routes::items::move_item))
+        .route("/items/{id}/archive", post(routes::items::archive_item))
+        .route("/items/{id}/restore", post(routes::items::restore_item))
+        .route(
+            "/items/{id}/feedback",
+            get(routes::items::list_item_feedback),
+        )
+        .route(
+            "/items/{id}/comments",
+            get(routes::comments::list_item_comments).post(routes::comments::create_item_comment),
+        )
+        .route("/comments/{id}", delete(routes::comments::delete_comment))
         .route(
             "/boards/{id}/feedback",
             get(routes::feedback::list_feedback).post(routes::feedback::create_feedback),
@@ -128,6 +211,7 @@ pub fn build_router_with_static(state: AppState, static_dir: Option<&Path>) -> R
         )
         .route("/intake", post(routes::intake::external_intake))
         .route("/demo/reset", post(routes::demo::reset_demo))
+        .route("/demo/switch-user", post(routes::demo::switch_demo_user))
         .fallback(api_not_found);
 
     let mut router = Router::new().nest("/api/v1", api_router);
