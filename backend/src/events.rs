@@ -11,6 +11,8 @@ pub const VALID_ORG_EVENT_TYPES: &[&str] = &[
     "item.assigned",
     "team.leader_assigned",
     "item.comment_added",
+    "item.mentioned",
+    "board.message_posted",
 ];
 
 #[derive(Debug, Clone)]

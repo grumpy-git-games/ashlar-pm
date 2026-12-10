@@ -5,10 +5,13 @@ import {
   Check,
   Columns3,
   Copy,
+  Download,
   KeyRound,
   Lock,
   Plus,
+  RefreshCw,
   Settings,
+  ShieldCheck,
   SlidersHorizontal,
   Tag,
   Trash2,
@@ -22,6 +25,7 @@ import type {
   BoardIntakeToken,
   BoardVisibility,
   Column,
+  CommunicationAuditResponse,
   CustomFieldType,
   OrganizationItemType,
   OrgMember,
@@ -29,6 +33,7 @@ import type {
   TeamWithMembers,
 } from '../types';
 import { canUserManageBoard } from '../utils/itemMeta';
+import { formatBytes } from '../utils/safeMarkdown';
 
 interface BoardSettingsModalProps {
   open: boolean;
@@ -100,6 +105,40 @@ export function BoardSettingsModal({
 
   const [error, setError] = useState<string | null>(null);
 
+  // Settings tab + Communication Audit Log state
+  const [activeTab, setActiveTab] = useState<'general' | 'audit'>('general');
+  const [auditFilter, setAuditFilter] = useState<
+    'all' | 'item_comment' | 'board_message'
+  >('all');
+  const [auditData, setAuditData] = useState<CommunicationAuditResponse | null>(
+    null
+  );
+  const [loadingAudit, setLoadingAudit] = useState(false);
+
+  const loadAuditLog = useCallback(
+    async (filter: 'all' | 'item_comment' | 'board_message') => {
+      if (!canManageBoard) return;
+      setLoadingAudit(true);
+      setError(null);
+      try {
+        const res = await api.getBoardCommunicationAudit(board.id, {
+          entity_type: filter === 'all' ? undefined : filter,
+          limit: 100,
+        });
+        setAuditData(res);
+      } catch (err) {
+        setError(
+          err instanceof ApiError
+            ? err.message
+            : 'Failed to load communication audit log'
+        );
+      } finally {
+        setLoadingAudit(false);
+      }
+    },
+    [board.id, canManageBoard]
+  );
+
   const loadTokens = useCallback(async () => {
     if (!isOrgAdmin) return;
     setLoadingTokens(true);
@@ -118,6 +157,8 @@ export function BoardSettingsModal({
 
   useEffect(() => {
     if (!open) return;
+    setActiveTab('general');
+    setAuditFilter('all');
     setNewPlaintextToken(null);
     setCopied(false);
     setError(null);
@@ -128,6 +169,11 @@ export function BoardSettingsModal({
     setColumnNameDrafts(drafts);
     void loadTokens();
   }, [open, loadTokens, columns]);
+
+  useEffect(() => {
+    if (!open || activeTab !== 'audit' || !canManageBoard) return;
+    void loadAuditLog(auditFilter);
+  }, [open, activeTab, auditFilter, canManageBoard, loadAuditLog]);
 
   if (!open) return null;
 
@@ -423,12 +469,216 @@ export function BoardSettingsModal({
           </button>
         </div>
 
+        {canManageBoard && (
+          <div className="flex items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-[#F8F9FA] dark:bg-[#1E242B] p-1">
+            <button
+              type="button"
+              onClick={() => setActiveTab('general')}
+              className={`flex-1 inline-flex items-center justify-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
+                activeTab === 'general'
+                  ? 'bg-white dark:bg-[#2A323D] text-slate-900 dark:text-slate-100 shadow-sm'
+                  : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+              }`}
+            >
+              <Settings className="h-3.5 w-3.5" />
+              General &amp; Fields
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('audit')}
+              className={`flex-1 inline-flex items-center justify-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
+                activeTab === 'audit'
+                  ? 'bg-white dark:bg-[#2A323D] text-slate-900 dark:text-slate-100 shadow-sm'
+                  : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+              }`}
+            >
+              <ShieldCheck className="h-3.5 w-3.5 text-[#C59B27] dark:text-[#D4AF37]" />
+              Communication Audit Log
+            </button>
+          </div>
+        )}
+
         {error && (
           <div className="rounded-lg border border-red-300 dark:border-red-800 bg-red-50 dark:bg-red-950/40 px-3 py-2 text-xs text-red-700 dark:text-red-300">
             {error}
           </div>
         )}
 
+        {activeTab === 'audit' && canManageBoard ? (
+          <div className="space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Append-only, tamper-resistant history of every comment and board note creation, edit, and deletion (including evidence from deleted cards).
+              </p>
+              <div className="flex items-center gap-1.5">
+                {(['all', 'item_comment', 'board_message'] as const).map((f) => (
+                  <button
+                    key={f}
+                    type="button"
+                    onClick={() => setAuditFilter(f)}
+                    className={`rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors ${
+                      auditFilter === f
+                        ? 'bg-[#C59B27]/20 dark:bg-[#D4AF37]/25 text-[#8c6b12] dark:text-[#D4AF37]'
+                        : 'border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:border-[#C59B27]'
+                    }`}
+                  >
+                    {f === 'all'
+                      ? 'All'
+                      : f === 'item_comment'
+                      ? 'Card Comments'
+                      : 'Board Notes'}
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  disabled={loadingAudit}
+                  onClick={() => void loadAuditLog(auditFilter)}
+                  title="Refresh audit log"
+                  className="rounded-md border border-slate-200 dark:border-slate-700 p-1.5 text-slate-500 hover:border-[#C59B27] hover:text-slate-800 dark:text-slate-300"
+                >
+                  <RefreshCw
+                    className={`h-3.5 w-3.5 ${loadingAudit ? 'animate-spin' : ''}`}
+                  />
+                </button>
+              </div>
+            </div>
+
+            {loadingAudit ? (
+              <p className="py-8 text-center text-xs text-slate-400">
+                Loading immutable revision timeline…
+              </p>
+            ) : !auditData || auditData.revisions.length === 0 ? (
+              <p className="rounded-lg border border-dashed border-slate-300 dark:border-slate-700 p-6 text-center text-xs text-slate-500 dark:text-slate-400">
+                No communication revisions recorded for this board yet.
+              </p>
+            ) : (
+              <div className="space-y-2.5">
+                {auditData.revisions.map((rev) => {
+                  const actionStyle =
+                    rev.action === 'deleted'
+                      ? 'bg-rose-100 text-rose-800 dark:bg-rose-950/60 dark:text-rose-300'
+                      : rev.action === 'edited'
+                      ? 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300'
+                      : 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300';
+                  return (
+                    <div
+                      key={rev.id}
+                      className="rounded-lg border border-slate-200 dark:border-slate-700 bg-[#F8F9FA] dark:bg-[#1E242B] p-3 space-y-2"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="font-mono text-[10px] text-slate-400">
+                            #{rev.seq}
+                          </span>
+                          <span
+                            className={`rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase ${actionStyle}`}
+                          >
+                            {rev.action}
+                          </span>
+                          <span className="rounded bg-slate-200/80 dark:bg-[#2A323D] px-1.5 py-0.5 text-[10px] font-medium text-slate-600 dark:text-slate-300">
+                            {rev.entity_type === 'item_comment'
+                              ? 'Card Comment'
+                              : 'Board Note'}
+                          </span>
+                          <span className="font-semibold text-slate-800 dark:text-slate-100">
+                            {rev.actor_display_name ?? 'Former member'}
+                          </span>
+                          {rev.actor_email && (
+                            <span className="text-[10px] text-slate-400">
+                              ({rev.actor_email})
+                            </span>
+                          )}
+                        </div>
+                        <span className="text-[10px] text-slate-400">
+                          {new Date(rev.created_at).toLocaleString()}
+                        </span>
+                      </div>
+
+                      {rev.reason && (
+                        <p className="text-[10px] font-mono text-rose-700 dark:text-rose-300">
+                          Reason: {rev.reason}
+                        </p>
+                      )}
+
+                      {rev.action === 'edited' ? (
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                          <div className="rounded border border-rose-200/80 dark:border-rose-900/60 bg-rose-50/50 dark:bg-rose-950/20 p-2">
+                            <p className="text-[10px] font-semibold uppercase text-rose-700 dark:text-rose-300 mb-0.5">
+                              Before
+                            </p>
+                            <p className="text-xs text-slate-700 dark:text-slate-300 whitespace-pre-wrap break-words">
+                              {rev.previous_body ?? ''}
+                            </p>
+                          </div>
+                          <div className="rounded border border-emerald-200/80 dark:border-emerald-900/60 bg-emerald-50/50 dark:bg-emerald-950/20 p-2">
+                            <p className="text-[10px] font-semibold uppercase text-emerald-700 dark:text-emerald-300 mb-0.5">
+                              After
+                            </p>
+                            <p className="text-xs text-slate-700 dark:text-slate-300 whitespace-pre-wrap break-words">
+                              {rev.new_body ?? ''}
+                            </p>
+                          </div>
+                        </div>
+                      ) : rev.action === 'deleted' ? (
+                        <div className="rounded border border-rose-200/80 dark:border-rose-900/60 bg-rose-50/40 dark:bg-rose-950/20 p-2">
+                          <p className="text-[10px] font-semibold uppercase text-rose-700 dark:text-rose-300 mb-0.5">
+                            Preserved Content Prior to Deletion
+                          </p>
+                          <p className="text-xs text-slate-700 dark:text-slate-300 whitespace-pre-wrap break-words">
+                            {rev.previous_body ?? ''}
+                          </p>
+                        </div>
+                      ) : (
+                        <p className="text-xs text-slate-700 dark:text-slate-300 whitespace-pre-wrap break-words">
+                          {rev.new_body ?? ''}
+                        </p>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            {auditData && auditData.deleted_attachments.length > 0 && (
+              <div className="border-t border-slate-200 dark:border-slate-700 pt-4 space-y-2">
+                <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                  Soft-Deleted Attachments ({auditData.deleted_attachments.length})
+                </h3>
+                <div className="space-y-1.5">
+                  {auditData.deleted_attachments.map((att) => (
+                    <div
+                      key={att.id}
+                      className="flex items-center justify-between gap-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-[#F8F9FA] dark:bg-[#1E242B] px-3 py-2 text-xs"
+                    >
+                      <div className="min-w-0">
+                        <p className="font-medium text-slate-800 dark:text-slate-100 truncate">
+                          {att.original_filename}
+                        </p>
+                        <p className="text-[10px] text-slate-400">
+                          {formatBytes(att.size_bytes)} · {att.content_type} ·
+                          Deleted{' '}
+                          {att.deleted_at
+                            ? new Date(att.deleted_at).toLocaleString()
+                            : ''}
+                        </p>
+                      </div>
+                      <a
+                        href={api.attachmentDownloadUrl(att.id, true)}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 rounded-md border border-slate-300 dark:border-slate-600 px-2 py-1 text-[11px] font-medium text-slate-700 dark:text-slate-200 hover:border-[#C59B27] shrink-0"
+                      >
+                        <Download className="h-3 w-3" />
+                        Audit Copy
+                      </a>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        ) : (
+          <>
         {/* Calm Health & Progress + Board Category */}
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <div className="rounded-lg border border-slate-200 dark:border-slate-700 bg-[#F8F9FA] dark:bg-[#1E242B] p-3.5 flex items-center justify-between gap-3">
@@ -1068,6 +1318,8 @@ export function BoardSettingsModal({
               )}
             </div>
           </div>
+        )}
+          </>
         )}
       </div>
     </div>

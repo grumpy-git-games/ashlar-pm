@@ -254,7 +254,91 @@ pub struct ItemComment {
     pub author_display_name: Option<String>,
     pub author_email: Option<String>,
     pub body: String,
+    pub edited_at: Option<DateTime<Utc>>,
+    pub deleted_at: Option<DateTime<Utc>>,
+    pub deleted_by: Option<Uuid>,
+    pub is_deleted: bool,
     pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, FromRow)]
+pub struct ItemWatcher {
+    pub user_id: Uuid,
+    pub display_name: String,
+    pub email: String,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, FromRow)]
+pub struct CommunicationRevision {
+    pub seq: i64,
+    pub id: Uuid,
+    pub organization_id: Uuid,
+    pub board_id: Uuid,
+    pub entity_type: String,
+    pub entity_id: Uuid,
+    pub item_id: Option<Uuid>,
+    pub action: String,
+    pub actor_user_id: Option<Uuid>,
+    pub actor_display_name: Option<String>,
+    pub actor_email: Option<String>,
+    pub previous_body: Option<String>,
+    pub new_body: Option<String>,
+    pub reason: Option<String>,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, FromRow)]
+pub struct AttachmentRecord {
+    pub id: Uuid,
+    pub organization_id: Uuid,
+    pub board_id: Uuid,
+    pub item_id: Option<Uuid>,
+    pub board_message_id: Option<Uuid>,
+    pub uploaded_by: Option<Uuid>,
+    pub uploaded_by_display_name: Option<String>,
+    pub original_filename: String,
+    pub content_type: String,
+    pub size_bytes: i64,
+    pub sha256: String,
+    pub deleted_at: Option<DateTime<Utc>>,
+    pub deleted_by: Option<Uuid>,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, FromRow)]
+pub struct BoardMessageRow {
+    pub id: Uuid,
+    pub organization_id: Uuid,
+    pub board_id: Uuid,
+    pub parent_message_id: Option<Uuid>,
+    pub author_id: Option<Uuid>,
+    pub author_display_name: Option<String>,
+    pub author_email: Option<String>,
+    pub title: Option<String>,
+    pub body: String,
+    pub is_pinned: bool,
+    pub promoted_item_id: Option<Uuid>,
+    pub edited_at: Option<DateTime<Utc>>,
+    pub deleted_at: Option<DateTime<Utc>>,
+    pub deleted_by: Option<Uuid>,
+    pub is_deleted: bool,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct BoardMessageWithAttachments {
+    #[serde(flatten)]
+    pub message: BoardMessageRow,
+    pub attachments: Vec<AttachmentRecord>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct BoardMessageThread {
+    #[serde(flatten)]
+    pub message: BoardMessageRow,
+    pub attachments: Vec<AttachmentRecord>,
+    pub replies: Vec<BoardMessageWithAttachments>,
 }
 
 #[derive(Debug, Clone, Serialize, FromRow)]

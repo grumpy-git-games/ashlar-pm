@@ -13,6 +13,7 @@ use uuid::Uuid;
 
 use crate::{
     auth::{ensure_board_access, AuthUser},
+    communication::{record_communication_revision_tx, RevisionInsert},
     error::{AppError, AppResult},
     models::{deserialize_double_option, BoardCustomField, FeedbackEntry, Item},
     notifications::{
@@ -1313,6 +1314,53 @@ pub async fn delete_item(
     ensure_board_access(&mut *tx, &auth, board_id)
         .await
         .map_err(|_| AppError::NotFound("item not found".to_string()))?;
+
+    // Preserve audit evidence for any non-deleted comments before the item (and its comments) are deleted.
+    let active_comments: Vec<(Uuid, String)> = sqlx::query_as(
+        r#"
+        SELECT id, body
+        FROM item_comments
+        WHERE item_id = $1 AND organization_id = $2 AND deleted_at IS NULL
+        ORDER BY created_at ASC
+        "#,
+    )
+    .bind(item_id)
+    .bind(auth.organization_id)
+    .fetch_all(&mut *tx)
+    .await?;
+
+    for (comment_id, comment_body) in active_comments {
+        record_communication_revision_tx(
+            &mut tx,
+            RevisionInsert {
+                organization_id: auth.organization_id,
+                board_id,
+                entity_type: "item_comment",
+                entity_id: comment_id,
+                item_id: Some(item_id),
+                action: "deleted",
+                actor_user_id: Some(auth.user_id),
+                previous_body: Some(&comment_body),
+                new_body: None,
+                reason: Some("parent_item_deleted"),
+            },
+        )
+        .await?;
+    }
+
+    // Audit-safe soft-delete any active attachments on this item before ON DELETE SET NULL clears item_id.
+    sqlx::query(
+        r#"
+        UPDATE attachments
+        SET deleted_at = now(), deleted_by = $1
+        WHERE item_id = $2 AND organization_id = $3 AND deleted_at IS NULL
+        "#,
+    )
+    .bind(auth.user_id)
+    .bind(item_id)
+    .bind(auth.organization_id)
+    .execute(&mut *tx)
+    .await?;
 
     // Return any linked feedback entries back to untriaged triage queue.
     sqlx::query(

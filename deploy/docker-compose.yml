@@ -34,8 +34,13 @@ services:
       SEED_DEMO_DATA: ${SEED_DEMO_DATA:-false}
       TRUST_PROXY_HEADERS: ${TRUST_PROXY_HEADERS:-false}
       STATIC_DIR: /app/static
+      UPLOAD_DIR: /app/uploads
+      MAX_UPLOAD_BYTES: ${MAX_UPLOAD_BYTES:-10485760}
+    volumes:
+      - ashlar_uploads:/app/uploads
     ports:
       - "${APP_PORT:-8080}:8080"
 
 volumes:
   ashlar_pgdata:
+  ashlar_uploads:

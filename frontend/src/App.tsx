@@ -6,6 +6,7 @@ import {
   EMPTY_FILTERS,
   type BoardFilters,
 } from './components/BoardFilterBar';
+import { BoardDiscussionDrawer } from './components/BoardDiscussionDrawer';
 import { BoardHeader } from './components/BoardHeader';
 import { BoardSettingsModal } from './components/BoardSettingsModal';
 import { BoardView } from './components/BoardView';
@@ -125,6 +126,7 @@ export default function App() {
   const [triageOpen, setTriageOpen] = useState(false);
   const [teamTriageOpen, setTeamTriageOpen] = useState(false);
   const [sprintManagerOpen, setSprintManagerOpen] = useState(false);
+  const [discussionOpen, setDiscussionOpen] = useState(false);
   const [boardSettingsOpen, setBoardSettingsOpen] = useState(false);
   const [releaseNotesOpen, setReleaseNotesOpen] = useState(false);
   const [workspaceSettingsOpen, setWorkspaceSettingsOpen] = useState(false);
@@ -337,6 +339,7 @@ export default function App() {
         triageOpen ||
         teamTriageOpen ||
         sprintManagerOpen ||
+        discussionOpen ||
         boardSettingsOpen ||
         releaseNotesOpen ||
         workspaceSettingsOpen ||
@@ -375,6 +378,7 @@ export default function App() {
     triageOpen,
     teamTriageOpen,
     sprintManagerOpen,
+    discussionOpen,
     boardSettingsOpen,
     releaseNotesOpen,
     workspaceSettingsOpen,
@@ -504,6 +508,7 @@ export default function App() {
     setTriageOpen(false);
     setTeamTriageOpen(false);
     setSprintManagerOpen(false);
+    setDiscussionOpen(false);
     setBoardSettingsOpen(false);
     setReleaseNotesOpen(false);
     setWorkspaceSettingsOpen(false);
@@ -533,6 +538,7 @@ export default function App() {
     setBoardSettingsOpen(false);
     setWorkspaceSettingsOpen(false);
     setTeamTriageOpen(false);
+    setDiscussionOpen(false);
     setTriageOpen(false);
     try {
       const switched = await api.switchDemoUser(userId);
@@ -740,6 +746,15 @@ export default function App() {
     if (targetBoardId && targetBoardId !== activeBoardId) {
       void handleSelectBoard(targetBoardId);
     }
+    if (
+      notification.event_type === 'board.message_posted' ||
+      (notification.event_type === 'item.mentioned' &&
+        !notification.item_id &&
+        typeof notification.payload.board_message_id === 'string')
+    ) {
+      setDiscussionOpen(true);
+      return;
+    }
     if (notification.item_id && boardState) {
       const found = boardState.items.find((i) => i.id === notification.item_id);
       if (found) {
@@ -843,6 +858,7 @@ export default function App() {
             onSelectSprint={(id) => void handleSelectSprint(id)}
             onToggleBurndown={() => setShowBurndown((prev) => !prev)}
             onOpenSprintManager={() => setSprintManagerOpen(true)}
+            onOpenDiscussion={() => setDiscussionOpen(true)}
             onOpenReleaseNotes={() => setReleaseNotesOpen(true)}
             onOpenSettings={() => setBoardSettingsOpen(true)}
             onToggleGamification={handleToggleGamification}
@@ -884,6 +900,7 @@ export default function App() {
       <ItemModal
         open={itemModalOpen}
         boardId={activeBoardId ?? ''}
+        board={boardState?.board ?? null}
         columns={boardState?.columns ?? []}
         boardItems={boardState?.items ?? []}
         itemTypes={boardState?.item_types ?? orgItemTypes}
@@ -956,6 +973,24 @@ export default function App() {
             boardId={activeBoardId}
             items={boardState.items}
             onClose={() => setTriageOpen(false)}
+            onMutated={refreshActiveBoard}
+          />
+
+          <BoardDiscussionDrawer
+            open={discussionOpen}
+            board={boardState.board}
+            boardItems={boardState.items}
+            members={orgMembers}
+            teams={teams}
+            currentUserId={auth.user.id}
+            currentUserRole={auth.role}
+            onClose={() => setDiscussionOpen(false)}
+            onOpenItem={(item) => {
+              setDiscussionOpen(false);
+              setEditingItem(item);
+              setModalColumnId(item.column_id);
+              setItemModalOpen(true);
+            }}
             onMutated={refreshActiveBoard}
           />
 

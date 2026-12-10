@@ -2,6 +2,9 @@ use std::env;
 use thiserror::Error;
 
 pub const MIN_SESSION_SECRET_LEN: usize = 32;
+pub const DEFAULT_UPLOAD_DIR: &str = "./uploads";
+pub const DEFAULT_MAX_UPLOAD_BYTES: usize = 10_485_760; // 10 MiB
+pub const HARD_MAX_UPLOAD_BYTES: usize = 52_428_800; // 50 MiB
 
 #[derive(Debug, Clone)]
 pub struct AppConfig {
@@ -12,6 +15,8 @@ pub struct AppConfig {
     pub static_dir: Option<String>,
     pub seed_demo_data: bool,
     pub trust_proxy_headers: bool,
+    pub upload_dir: String,
+    pub max_upload_bytes: usize,
 }
 
 #[derive(Debug, Error)]
@@ -22,6 +27,8 @@ pub enum ConfigError {
     SessionSecretTooShort,
     #[error("invalid APP_PORT value: {0}")]
     InvalidPort(String),
+    #[error("invalid MAX_UPLOAD_BYTES value (must be 1..={HARD_MAX_UPLOAD_BYTES}): {0}")]
+    InvalidMaxUploadBytes(String),
 }
 
 impl AppConfig {
@@ -73,6 +80,27 @@ impl AppConfig {
             .map(|v| v.trim() == "true")
             .unwrap_or(false);
 
+        let upload_dir = lookup("UPLOAD_DIR")
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+            .unwrap_or_else(|| DEFAULT_UPLOAD_DIR.to_string());
+
+        let max_upload_bytes = match lookup("MAX_UPLOAD_BYTES")
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+        {
+            Some(raw) => {
+                let parsed = raw
+                    .parse::<usize>()
+                    .map_err(|_| ConfigError::InvalidMaxUploadBytes(raw.clone()))?;
+                if parsed == 0 || parsed > HARD_MAX_UPLOAD_BYTES {
+                    return Err(ConfigError::InvalidMaxUploadBytes(raw));
+                }
+                parsed
+            }
+            None => DEFAULT_MAX_UPLOAD_BYTES,
+        };
+
         Ok(Self {
             host,
             port,
@@ -81,6 +109,8 @@ impl AppConfig {
             static_dir,
             seed_demo_data,
             trust_proxy_headers,
+            upload_dir,
+            max_upload_bytes,
         })
     }
 
@@ -141,6 +171,27 @@ mod tests {
         assert_eq!(cfg.bind_addr(), "0.0.0.0:8080");
         assert!(!cfg.seed_demo_data);
         assert!(!cfg.trust_proxy_headers);
+        assert_eq!(cfg.upload_dir, DEFAULT_UPLOAD_DIR);
+        assert_eq!(cfg.max_upload_bytes, DEFAULT_MAX_UPLOAD_BYTES);
+    }
+
+    #[test]
+    fn validates_upload_limits() {
+        let too_big = AppConfig::from_lookup(lookup_from(&[
+            ("DATABASE_URL", "postgres://user:pass@localhost:5432/db"),
+            ("SESSION_SECRET", "0123456789abcdef0123456789abcdef"),
+            ("MAX_UPLOAD_BYTES", "999999999"),
+        ]))
+        .unwrap_err();
+        assert!(matches!(too_big, ConfigError::InvalidMaxUploadBytes(_)));
+
+        let zero = AppConfig::from_lookup(lookup_from(&[
+            ("DATABASE_URL", "postgres://user:pass@localhost:5432/db"),
+            ("SESSION_SECRET", "0123456789abcdef0123456789abcdef"),
+            ("MAX_UPLOAD_BYTES", "0"),
+        ]))
+        .unwrap_err();
+        assert!(matches!(zero, ConfigError::InvalidMaxUploadBytes(_)));
     }
 
     #[test]

@@ -1,5 +1,13 @@
 import { useMemo } from 'react';
-import { Activity, Calendar, FileText, Lock, Settings, TrendingDown } from 'lucide-react';
+import {
+  Activity,
+  Calendar,
+  FileText,
+  Lock,
+  MessageSquareText,
+  Settings,
+  TrendingDown,
+} from 'lucide-react';
 import type {
   BoardCategory,
   BoardStateResponse,
@@ -22,6 +30,7 @@ interface BoardHeaderProps {
   onSelectSprint: (sprintId: string) => void;
   onToggleBurndown: () => void;
   onOpenSprintManager: () => void;
+  onOpenDiscussion: () => void;
   onOpenReleaseNotes: () => void;
   onOpenSettings: () => void;
   onToggleGamification: (enabled: boolean) => Promise<void>;
@@ -39,6 +48,7 @@ export function BoardHeader({
   onSelectSprint,
   onToggleBurndown,
   onOpenSprintManager,
+  onOpenDiscussion,
   onOpenReleaseNotes,
   onOpenSettings,
   onToggleGamification,
@@ -188,6 +198,16 @@ export function BoardHeader({
                 </button>
               )}
             </div>
+
+            <button
+              type="button"
+              onClick={onOpenDiscussion}
+              title="Board Discussion & Notes Feed"
+              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-600 bg-[#F8F9FA] dark:bg-[#1E242B] hover:border-[#C59B27]/70 px-2.5 py-1 text-xs font-medium text-slate-700 dark:text-slate-200 transition-colors"
+            >
+              <MessageSquareText className="h-3.5 w-3.5 text-[#C59B27] dark:text-[#D4AF37]" />
+              <span className="hidden sm:inline">Discussion</span>
+            </button>
 
             <button
               type="button"

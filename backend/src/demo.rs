@@ -5,6 +5,7 @@ use uuid::Uuid;
 
 use crate::{
     auth::{generate_session_token, hash_password},
+    communication::{ensure_item_watcher_tx, record_communication_revision_tx, RevisionInsert},
     error::AppResult,
     notifications::{handle_assignment_transition_tx, AssignmentTransition, InAppDbSink},
     routes::{auth::seed_default_item_types_tx, sprints::recalculate_active_sprint_snapshot},
@@ -958,19 +959,78 @@ async fn seed_game_dev_board(
         };
 
         for &(author_id, body) in seeded_comments {
+            let comment_id = Uuid::new_v4();
+            let is_maya_edited = idx == 2 && author_id == roster.maya_id;
+            let initial_draft = "Capping active leaf quads to 900 and profiling GPU culling first.";
+
             sqlx::query(
                 r#"
-                INSERT INTO item_comments (id, organization_id, item_id, author_id, body)
-                VALUES ($1, $2, $3, $4, $5)
+                INSERT INTO item_comments (id, organization_id, item_id, author_id, body, edited_at)
+                VALUES ($1, $2, $3, $4, $5, CASE WHEN $6 THEN now() - interval '2 hours' ELSE NULL END)
                 "#,
             )
-            .bind(Uuid::new_v4())
+            .bind(comment_id)
             .bind(org_id)
             .bind(item_id)
             .bind(author_id)
             .bind(body)
+            .bind(is_maya_edited)
             .execute(&mut **tx)
             .await?;
+
+            ensure_item_watcher_tx(tx, org_id, item_id, author_id).await?;
+
+            if is_maya_edited {
+                record_communication_revision_tx(
+                    tx,
+                    RevisionInsert {
+                        organization_id: org_id,
+                        board_id,
+                        entity_type: "item_comment",
+                        entity_id: comment_id,
+                        item_id: Some(item_id),
+                        action: "created",
+                        actor_user_id: Some(author_id),
+                        previous_body: None,
+                        new_body: Some(initial_draft),
+                        reason: None,
+                    },
+                )
+                .await?;
+                record_communication_revision_tx(
+                    tx,
+                    RevisionInsert {
+                        organization_id: org_id,
+                        board_id,
+                        entity_type: "item_comment",
+                        entity_id: comment_id,
+                        item_id: Some(item_id),
+                        action: "edited",
+                        actor_user_id: Some(author_id),
+                        previous_body: Some(initial_draft),
+                        new_body: Some(body),
+                        reason: None,
+                    },
+                )
+                .await?;
+            } else {
+                record_communication_revision_tx(
+                    tx,
+                    RevisionInsert {
+                        organization_id: org_id,
+                        board_id,
+                        entity_type: "item_comment",
+                        entity_id: comment_id,
+                        item_id: Some(item_id),
+                        action: "created",
+                        actor_user_id: Some(author_id),
+                        previous_body: None,
+                        new_body: Some(body),
+                        reason: None,
+                    },
+                )
+                .await?;
+            }
         }
 
         for (source, reporter, summary) in item.linked_feedback {
@@ -1179,6 +1239,115 @@ async fn seed_game_dev_board(
         .execute(&mut **tx)
         .await?;
     }
+
+    // Seed calm Game Dev board discussion notes & threaded replies (logged in communication_revisions).
+    let pinned_note_id = Uuid::new_v4();
+    let pinned_note_body = "Cutting build v0.4.2-alpha Friday 16:00 UTC. Please verify Steam Deck leaf shader cap, boss arena save-exit restore, and controller glyph prompts before tagging.";
+    sqlx::query(
+        r#"
+        INSERT INTO board_messages (
+            id, organization_id, board_id, author_id, title, body, is_pinned, created_at
+        )
+        VALUES ($1, $2, $3, $4, $5, $6, true, now() - interval '6 hours')
+        "#,
+    )
+    .bind(pinned_note_id)
+    .bind(org_id)
+    .bind(board_id)
+    .bind(roster.maya_id)
+    .bind("Sprint 4 Alpha Build Cut — Checklist")
+    .bind(pinned_note_body)
+    .execute(&mut **tx)
+    .await?;
+
+    record_communication_revision_tx(
+        tx,
+        RevisionInsert {
+            organization_id: org_id,
+            board_id,
+            entity_type: "board_message",
+            entity_id: pinned_note_id,
+            item_id: None,
+            action: "created",
+            actor_user_id: Some(roster.maya_id),
+            previous_body: None,
+            new_body: Some(pinned_note_body),
+            reason: None,
+        },
+    )
+    .await?;
+
+    let reply_sam_id = Uuid::new_v4();
+    let reply_sam_body = "Smoke-tested save-exit on Deck OLED — ready to re-verify leaf culling as soon as the shader patch lands.";
+    sqlx::query(
+        r#"
+        INSERT INTO board_messages (
+            id, organization_id, board_id, parent_message_id, author_id, body, created_at
+        )
+        VALUES ($1, $2, $3, $4, $5, $6, now() - interval '4 hours')
+        "#,
+    )
+    .bind(reply_sam_id)
+    .bind(org_id)
+    .bind(board_id)
+    .bind(pinned_note_id)
+    .bind(roster.sam_id)
+    .bind(reply_sam_body)
+    .execute(&mut **tx)
+    .await?;
+
+    record_communication_revision_tx(
+        tx,
+        RevisionInsert {
+            organization_id: org_id,
+            board_id,
+            entity_type: "board_message",
+            entity_id: reply_sam_id,
+            item_id: None,
+            action: "created",
+            actor_user_id: Some(roster.sam_id),
+            previous_body: None,
+            new_body: Some(reply_sam_body),
+            reason: None,
+        },
+    )
+    .await?;
+
+    let unpromoted_note_id = Uuid::new_v4();
+    let unpromoted_note_body = "Playtesters noted orchard wind ambience peaks slightly over dialogue in Act 2. Should we promote this into an audio mix tuning card for next sprint?";
+    sqlx::query(
+        r#"
+        INSERT INTO board_messages (
+            id, organization_id, board_id, author_id, title, body, is_pinned, created_at
+        )
+        VALUES ($1, $2, $3, $4, $5, $6, false, now() - interval '90 minutes')
+        "#,
+    )
+    .bind(unpromoted_note_id)
+    .bind(org_id)
+    .bind(board_id)
+    .bind(roster.devon_id)
+    .bind("Audio Ducking & Wind Ambience Note")
+    .bind(unpromoted_note_body)
+    .execute(&mut **tx)
+    .await?;
+
+    record_communication_revision_tx(
+        tx,
+        RevisionInsert {
+            organization_id: org_id,
+            board_id,
+            entity_type: "board_message",
+            entity_id: unpromoted_note_id,
+            item_id: None,
+            action: "created",
+            actor_user_id: Some(roster.devon_id),
+            previous_body: None,
+            new_body: Some(unpromoted_note_body),
+            reason: None,
+        },
+    )
+    .await?;
 
     Ok(())
 }
@@ -1784,6 +1953,131 @@ async fn seed_hr_board(
             .await?;
         }
     }
+
+    // Seed a confidential HR comment with an edited revision trail + pinned HR board note.
+    let hr_comment_id = Uuid::new_v4();
+    let hr_draft = "Offer packet sent; waiting on workstation specs from IT.";
+    let hr_final =
+        "Countersigned offer packet archived; workstation specs confirmed and shipping Monday.";
+    sqlx::query(
+        r#"
+        INSERT INTO item_comments (id, organization_id, item_id, author_id, body, edited_at)
+        VALUES ($1, $2, $3, $4, $5, now() - interval '1 hour')
+        "#,
+    )
+    .bind(hr_comment_id)
+    .bind(org_id)
+    .bind(onboarding_parent_id)
+    .bind(roster.hr_lead_id)
+    .bind(hr_final)
+    .execute(&mut **tx)
+    .await?;
+
+    ensure_item_watcher_tx(tx, org_id, onboarding_parent_id, roster.hr_lead_id).await?;
+    record_communication_revision_tx(
+        tx,
+        RevisionInsert {
+            organization_id: org_id,
+            board_id,
+            entity_type: "item_comment",
+            entity_id: hr_comment_id,
+            item_id: Some(onboarding_parent_id),
+            action: "created",
+            actor_user_id: Some(roster.hr_lead_id),
+            previous_body: None,
+            new_body: Some(hr_draft),
+            reason: None,
+        },
+    )
+    .await?;
+    record_communication_revision_tx(
+        tx,
+        RevisionInsert {
+            organization_id: org_id,
+            board_id,
+            entity_type: "item_comment",
+            entity_id: hr_comment_id,
+            item_id: Some(onboarding_parent_id),
+            action: "edited",
+            actor_user_id: Some(roster.hr_lead_id),
+            previous_body: Some(hr_draft),
+            new_body: Some(hr_final),
+            reason: None,
+        },
+    )
+    .await?;
+
+    let hr_note_id = Uuid::new_v4();
+    let hr_note_body = "Reminder: keep all compensation bands, signed offer packets, and candidate notes strictly on this restricted board. Communication revisions are logged immutably for HR compliance.";
+    sqlx::query(
+        r#"
+        INSERT INTO board_messages (
+            id, organization_id, board_id, author_id, title, body, is_pinned, created_at
+        )
+        VALUES ($1, $2, $3, $4, $5, $6, true, now() - interval '5 hours')
+        "#,
+    )
+    .bind(hr_note_id)
+    .bind(org_id)
+    .bind(board_id)
+    .bind(roster.hr_lead_id)
+    .bind("Confidential HR Handling & Audit Policy")
+    .bind(hr_note_body)
+    .execute(&mut **tx)
+    .await?;
+
+    record_communication_revision_tx(
+        tx,
+        RevisionInsert {
+            organization_id: org_id,
+            board_id,
+            entity_type: "board_message",
+            entity_id: hr_note_id,
+            item_id: None,
+            action: "created",
+            actor_user_id: Some(roster.hr_lead_id),
+            previous_body: None,
+            new_body: Some(hr_note_body),
+            reason: None,
+        },
+    )
+    .await?;
+
+    let hr_reply_id = Uuid::new_v4();
+    let hr_reply_body = "Confirmed — non-HR admins cannot view this board or its audit timeline.";
+    sqlx::query(
+        r#"
+        INSERT INTO board_messages (
+            id, organization_id, board_id, parent_message_id, author_id, body, created_at
+        )
+        VALUES ($1, $2, $3, $4, $5, $6, now() - interval '3 hours')
+        "#,
+    )
+    .bind(hr_reply_id)
+    .bind(org_id)
+    .bind(board_id)
+    .bind(hr_note_id)
+    .bind(roster.owner_id)
+    .bind(hr_reply_body)
+    .execute(&mut **tx)
+    .await?;
+
+    record_communication_revision_tx(
+        tx,
+        RevisionInsert {
+            organization_id: org_id,
+            board_id,
+            entity_type: "board_message",
+            entity_id: hr_reply_id,
+            item_id: None,
+            action: "created",
+            actor_user_id: Some(roster.owner_id),
+            previous_body: None,
+            new_body: Some(hr_reply_body),
+            reason: None,
+        },
+    )
+    .await?;
 
     Ok(())
 }

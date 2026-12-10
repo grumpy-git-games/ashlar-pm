@@ -423,6 +423,12 @@ pub async fn remove_member(
         }
     }
 
+    sqlx::query("DELETE FROM item_watchers WHERE organization_id = $1 AND user_id = $2")
+        .bind(auth.organization_id)
+        .bind(target_user_id)
+        .execute(&mut *tx)
+        .await?;
+
     sqlx::query("DELETE FROM sessions WHERE user_id = $1 AND active_organization_id = $2")
         .bind(target_user_id)
         .bind(auth.organization_id)

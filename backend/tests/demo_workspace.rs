@@ -34,6 +34,11 @@ fn test_config(seed_demo_data: bool) -> AppConfig {
         static_dir: None,
         seed_demo_data,
         trust_proxy_headers: false,
+        upload_dir: std::env::temp_dir()
+            .join(format!("ashlar-demo-test-uploads-{}", Uuid::new_v4()))
+            .to_string_lossy()
+            .to_string(),
+        max_upload_bytes: 10_485_760,
     }
 }
 
