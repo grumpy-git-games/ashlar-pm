@@ -181,6 +181,20 @@ pub fn build_router_with_static(state: AppState, static_dir: Option<&Path>) -> R
             get(routes::comments::get_board_communication_audit),
         )
         .route(
+            "/boards/{id}/messages",
+            get(routes::board_messages::list_board_messages)
+                .post(routes::board_messages::create_board_message),
+        )
+        .route(
+            "/board-messages/{id}",
+            patch(routes::board_messages::update_board_message)
+                .delete(routes::board_messages::delete_board_message),
+        )
+        .route(
+            "/board-messages/{id}/promote",
+            post(routes::board_messages::promote_board_message),
+        )
+        .route(
             "/boards/{id}/custom-fields",
             get(routes::custom_fields::list_board_custom_fields)
                 .post(routes::custom_fields::create_board_custom_field),

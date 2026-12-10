@@ -8,7 +8,7 @@ Ensure `fix/m4-hardening` is merged to `main`, then create branch `feat/mileston
   - Implement `item_watchers` (`GET/POST/DELETE`), board-access-validated `@mentions` (`mentioned_user_ids`, `mentioned_team_ids`) with deduplicated calm notifications, and `GET /api/v1/boards/:id/communication-audit` gated by `ensure_board_access` + `ensure_board_manage_access`.
   - Add integration tests proving edit/delete history preservation, card-delete evidence preservation, DB trigger immutability, `@mention` confidential-board safety, and HR audit isolation against non-HR admins.
 
-- [ ] **Slice 2: Calm Board Discussion / Notes Feed (`board_messages`)**
+- [x] **Slice 2: Calm Board Discussion / Notes Feed (`board_messages`)**
   - Implement `GET/POST /api/v1/boards/:id/messages`, `PATCH/DELETE /api/v1/board-messages/:id` (with immutable `communication_revisions`, pinning for board managers, and single-level replies), and `POST /api/v1/board-messages/:id/promote` (one-click turn discussion post into a board card).
   - Emit `board.message_posted` and `item.mentioned` notifications/events respecting board confidentiality and user preferences.
   - Extend `"Ashlar Demo Studio"` seed with sample board notes, threaded replies, and an edited comment revision trail across Game Dev and HR boards; add full integration tests.

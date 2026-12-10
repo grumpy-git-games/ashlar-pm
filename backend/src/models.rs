@@ -307,6 +307,41 @@ pub struct AttachmentRecord {
 }
 
 #[derive(Debug, Clone, Serialize, FromRow)]
+pub struct BoardMessageRow {
+    pub id: Uuid,
+    pub organization_id: Uuid,
+    pub board_id: Uuid,
+    pub parent_message_id: Option<Uuid>,
+    pub author_id: Option<Uuid>,
+    pub author_display_name: Option<String>,
+    pub author_email: Option<String>,
+    pub title: Option<String>,
+    pub body: String,
+    pub is_pinned: bool,
+    pub promoted_item_id: Option<Uuid>,
+    pub edited_at: Option<DateTime<Utc>>,
+    pub deleted_at: Option<DateTime<Utc>>,
+    pub deleted_by: Option<Uuid>,
+    pub is_deleted: bool,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct BoardMessageWithAttachments {
+    #[serde(flatten)]
+    pub message: BoardMessageRow,
+    pub attachments: Vec<AttachmentRecord>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct BoardMessageThread {
+    #[serde(flatten)]
+    pub message: BoardMessageRow,
+    pub attachments: Vec<AttachmentRecord>,
+    pub replies: Vec<BoardMessageWithAttachments>,
+}
+
+#[derive(Debug, Clone, Serialize, FromRow)]
 pub struct FeedbackEntry {
     pub id: Uuid,
     pub organization_id: Uuid,

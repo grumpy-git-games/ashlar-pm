@@ -1,5 +1,6 @@
 pub mod auth;
 pub mod board_categories;
+pub mod board_messages;
 pub mod boards;
 pub mod columns;
 pub mod comments;
