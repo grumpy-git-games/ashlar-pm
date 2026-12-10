@@ -2,48 +2,34 @@ import { useSortable } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
 import {
   Archive,
-  Briefcase,
-  Bug,
-  CheckSquare,
+  Calendar,
+  CornerDownRight,
   DollarSign,
+  ListChecks,
   Mail,
   MessageSquare,
   User,
   Users,
 } from 'lucide-react';
-import type { Item, ItemType, Priority } from '../types';
+import type {
+  BoardCustomField,
+  Item,
+  OrganizationItemType,
+  Priority,
+} from '../types';
+import { resolveItemTypeMeta } from '../utils/itemMeta';
 
 interface KanbanCardProps {
   item: Item;
+  itemTypes?: OrganizationItemType[];
+  customFields?: BoardCustomField[];
+  parentTitle?: string;
   assigneeName?: string;
   teamName?: string;
+  isDoneColumn?: boolean;
   onClick?: (item: Item) => void;
   isOverlay?: boolean;
 }
-
-const TYPE_META: Record<
-  ItemType,
-  { label: string; icon: typeof Bug; badgeClass: string }
-> = {
-  bug: {
-    label: 'Bug',
-    icon: Bug,
-    badgeClass:
-      'bg-rose-100 text-rose-800 dark:bg-rose-950/60 dark:text-rose-300 border-rose-200 dark:border-rose-800/70',
-  },
-  task: {
-    label: 'Task',
-    icon: CheckSquare,
-    badgeClass:
-      'bg-sky-100 text-sky-800 dark:bg-sky-950/60 dark:text-sky-300 border-sky-200 dark:border-sky-800/70',
-  },
-  deal: {
-    label: 'Deal',
-    icon: Briefcase,
-    badgeClass:
-      'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800/70',
-  },
-};
 
 const PRIORITY_BADGE: Record<Priority, string> = {
   low: 'bg-slate-100 text-slate-700 dark:bg-slate-700/70 dark:text-slate-300',
@@ -62,10 +48,30 @@ function formatDealValue(cents: number): string {
   }).format(dollars);
 }
 
+function isOverdueDate(dateStr: string): boolean {
+  const todayStr = new Date().toISOString().slice(0, 10);
+  return dateStr < todayStr;
+}
+
+function formatCustomFieldValue(
+  field: BoardCustomField,
+  value: unknown
+): string | null {
+  if (value === null || value === undefined || value === '') return null;
+  if (field.field_type === 'checkbox') {
+    return value === true ? 'Yes' : 'No';
+  }
+  return String(value);
+}
+
 export function KanbanCard({
   item,
+  itemTypes,
+  customFields,
+  parentTitle,
   assigneeName,
   teamName,
+  isDoneColumn,
   onClick,
   isOverlay,
 }: KanbanCardProps) {
@@ -89,17 +95,43 @@ export function KanbanCard({
         transition,
       };
 
-  const typeInfo = TYPE_META[item.item_type];
+  const typeInfo = resolveItemTypeMeta(item.item_type, itemTypes);
   const TypeIcon = typeInfo.icon;
 
   const hasDealInfo =
-    item.item_type === 'deal' &&
+    (typeInfo.show_deal_fields || Boolean(typeInfo.contact_field_label)) &&
     (item.deal_value_cents !== null || Boolean(item.deal_contact));
   const hasAssignments = Boolean(teamName) || Boolean(assigneeName);
+
+  const visibleCustomFields = (customFields ?? [])
+    .filter((cf) => cf.show_on_card)
+    .map((cf) => ({
+      field: cf,
+      formatted: formatCustomFieldValue(
+        cf,
+        item.custom_fields ? item.custom_fields[cf.field_key] : undefined
+      ),
+    }))
+    .filter(
+      (entry): entry is { field: BoardCustomField; formatted: string } =>
+        entry.formatted !== null
+    );
+
+  const overdue =
+    Boolean(item.due_date) &&
+    !isDoneColumn &&
+    !item.completed_at &&
+    isOverdueDate(item.due_date!);
+
+  const allSubtasksDone =
+    item.subtask_total > 0 && item.subtask_done >= item.subtask_total;
+
   const hasFooterMeta =
+    Boolean(item.due_date) ||
+    item.subtask_total > 0 ||
     Boolean(item.severity) ||
     Boolean(item.build_version) ||
-    (item.item_type !== 'deal' && item.story_points !== null) ||
+    (typeInfo.show_story_points && item.story_points !== null) ||
     item.feedback_count > 0;
 
   return (
@@ -114,15 +146,15 @@ export function KanbanCard({
       } ${isOverlay ? 'shadow-xl ring-2 ring-[#C59B27]/60' : ''}`}
     >
       <div className="flex items-center justify-between gap-2 mb-2">
-        <div className="flex items-center gap-1.5">
+        <div className="flex items-center gap-1.5 min-w-0">
           <span
-            className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide ${typeInfo.badgeClass}`}
+            className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide truncate ${typeInfo.badgeClass}`}
           >
-            <TypeIcon className="h-3 w-3" />
-            {typeInfo.label}
+            <TypeIcon className="h-3 w-3 shrink-0" />
+            <span className="truncate">{typeInfo.label}</span>
           </span>
           {item.archived_at && (
-            <span className="inline-flex items-center gap-0.5 rounded bg-slate-200 dark:bg-slate-700 px-1.5 py-0.5 text-[10px] font-medium text-slate-600 dark:text-slate-300">
+            <span className="inline-flex items-center gap-0.5 rounded bg-slate-200 dark:bg-slate-700 px-1.5 py-0.5 text-[10px] font-medium text-slate-600 dark:text-slate-300 shrink-0">
               <Archive className="h-2.5 w-2.5" />
               Archived
             </span>
@@ -130,11 +162,20 @@ export function KanbanCard({
         </div>
 
         <span
-          className={`rounded px-1.5 py-0.5 text-[10px] font-semibold capitalize ${PRIORITY_BADGE[item.priority]}`}
+          className={`rounded px-1.5 py-0.5 text-[10px] font-semibold capitalize shrink-0 ${PRIORITY_BADGE[item.priority]}`}
         >
           {item.priority}
         </span>
       </div>
+
+      {item.parent_item_id && (
+        <div className="flex items-center gap-1 text-[10px] text-slate-500 dark:text-slate-400 mb-1 truncate">
+          <CornerDownRight className="h-2.5 w-2.5 shrink-0 text-[#C59B27] dark:text-[#D4AF37]" />
+          <span className="truncate">
+            Subtask of {parentTitle ?? 'Parent card'}
+          </span>
+        </div>
+      )}
 
       <h3 className="text-sm font-medium text-slate-900 dark:text-slate-100 leading-snug mb-1.5">
         {item.title}
@@ -144,6 +185,24 @@ export function KanbanCard({
         <p className="text-xs text-slate-500 dark:text-slate-400 line-clamp-2 mb-2">
           {item.description}
         </p>
+      )}
+
+      {visibleCustomFields.length > 0 && (
+        <div className="mt-1.5 flex flex-wrap items-center gap-1">
+          {visibleCustomFields.map(({ field, formatted }) => (
+            <span
+              key={field.id}
+              className="inline-flex items-center gap-1 rounded bg-slate-100 dark:bg-[#1E242B] border border-slate-200/80 dark:border-slate-700/80 px-1.5 py-0.5 text-[10px] text-slate-600 dark:text-slate-300"
+            >
+              <span className="text-slate-400 dark:text-slate-500">
+                {field.label}:
+              </span>
+              <span className="font-medium text-slate-800 dark:text-slate-200">
+                {formatted}
+              </span>
+            </span>
+          ))}
+        </div>
       )}
 
       {hasAssignments && (
@@ -171,7 +230,7 @@ export function KanbanCard({
 
       {hasDealInfo && (
         <div className="mt-2 space-y-1 rounded-md border border-emerald-200/70 dark:border-emerald-800/50 bg-emerald-50/60 dark:bg-emerald-950/30 px-2.5 py-1.5">
-          {item.deal_value_cents !== null && (
+          {typeInfo.show_deal_fields && item.deal_value_cents !== null && (
             <div className="flex items-center gap-1 text-xs font-semibold font-mono text-emerald-800 dark:text-emerald-300">
               <DollarSign className="h-3.5 w-3.5 shrink-0" />
               <span>{formatDealValue(item.deal_value_cents).replace(/^\$/, '')}</span>
@@ -188,7 +247,32 @@ export function KanbanCard({
 
       {hasFooterMeta && (
         <div className="mt-2 flex flex-wrap items-center gap-1.5 pt-2 border-t border-slate-100 dark:border-slate-700/60">
-          {item.item_type !== 'deal' && item.story_points !== null && (
+          {item.subtask_total > 0 && (
+            <span
+              title={`${item.subtask_done} of ${item.subtask_total} linked subtasks done`}
+              className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                allSubtasksDone
+                  ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300'
+                  : 'bg-slate-100 text-slate-700 dark:bg-[#1E242B] dark:text-slate-200'
+              }`}
+            >
+              <ListChecks className="h-3 w-3" />
+              {item.subtask_done}/{item.subtask_total}
+            </span>
+          )}
+          {item.due_date && (
+            <span
+              className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-mono font-medium ${
+                overdue
+                  ? 'bg-rose-100 text-rose-800 dark:bg-rose-950/60 dark:text-rose-300'
+                  : 'bg-slate-100 text-slate-600 dark:bg-[#1E242B] dark:text-slate-300'
+              }`}
+            >
+              <Calendar className="h-2.5 w-2.5" />
+              {item.due_date}
+            </span>
+          )}
+          {typeInfo.show_story_points && item.story_points !== null && (
             <span className="rounded bg-[#C59B27]/15 dark:bg-[#D4AF37]/20 px-1.5 py-0.5 text-[10px] font-mono font-semibold text-[#8c6b12] dark:text-[#D4AF37]">
               {item.story_points} {item.story_points === 1 ? 'pt' : 'pts'}
             </span>

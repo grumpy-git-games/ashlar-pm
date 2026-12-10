@@ -1,31 +1,43 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Archive,
   ArchiveRestore,
+  ArrowUpRight,
+  CheckCircle2,
+  Circle,
   Inbox,
+  Link2,
+  ListChecks,
   MessageSquare,
+  Plus,
   Send,
   Trash2,
+  Unlink,
   X,
 } from 'lucide-react';
 import { api, ApiError } from '../api';
 import type {
+  BoardCustomField,
   Column,
   FeedbackEntry,
   Item,
   ItemComment,
   ItemType,
+  OrganizationItemType,
   OrgMember,
   OrgRole,
   Priority,
   Severity,
   Sprint,
+  SubtasksResponse,
   TeamWithMembers,
 } from '../types';
+import { resolveItemTypeMeta } from '../utils/itemMeta';
 
 export interface ItemFormValues {
   column_id: string;
   sprint_id: string | null;
+  parent_item_id: string | null;
   assignee_user_id: string | null;
   assignee_team_id: string | null;
   item_type: ItemType;
@@ -37,11 +49,18 @@ export interface ItemFormValues {
   story_points: number | null;
   deal_value_cents: number | null;
   deal_contact: string;
+  due_date: string | null;
+  custom_fields: Record<string, unknown>;
 }
 
 interface ItemModalProps {
   open: boolean;
+  boardId: string;
   columns: Column[];
+  boardItems: Item[];
+  itemTypes: OrganizationItemType[];
+  customFields: BoardCustomField[];
+  defaultItemType?: string | null;
   sprints: Sprint[];
   members: OrgMember[];
   teams: TeamWithMembers[];
@@ -51,15 +70,21 @@ interface ItemModalProps {
   initialColumnId?: string;
   editingItem: Item | null;
   onClose: () => void;
+  onSelectItem: (item: Item) => void;
   onSubmit: (values: ItemFormValues) => Promise<void>;
   onArchiveToggle?: (item: Item) => Promise<void>;
   onDeleteItem?: (item: Item) => Promise<void>;
-  onCommentMutated?: () => Promise<void>;
+  onMutated?: () => Promise<void>;
 }
 
 export function ItemModal({
   open,
+  boardId,
   columns,
+  boardItems,
+  itemTypes,
+  customFields,
+  defaultItemType,
   sprints,
   members,
   teams,
@@ -69,15 +94,17 @@ export function ItemModal({
   initialColumnId,
   editingItem,
   onClose,
+  onSelectItem,
   onSubmit,
   onArchiveToggle,
   onDeleteItem,
-  onCommentMutated,
+  onMutated,
 }: ItemModalProps) {
   const [columnId, setColumnId] = useState(
     initialColumnId ?? columns[0]?.id ?? ''
   );
   const [sprintId, setSprintId] = useState<string>('');
+  const [parentItemId, setParentItemId] = useState<string>('');
   const [assigneeUserId, setAssigneeUserId] = useState<string>('');
   const [assigneeTeamId, setAssigneeTeamId] = useState<string>('');
   const [itemType, setItemType] = useState<ItemType>('task');
@@ -89,33 +116,52 @@ export function ItemModal({
   const [storyPointsInput, setStoryPointsInput] = useState('');
   const [dealValueDollars, setDealValueDollars] = useState('');
   const [dealContact, setDealContact] = useState('');
+  const [dueDate, setDueDate] = useState('');
+  const [customValues, setCustomValues] = useState<Record<string, unknown>>({});
+
   const [saving, setSaving] = useState(false);
   const [actionBusy, setActionBusy] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  // Card depth state (comments + linked feedback when editing)
+  // Card depth state (comments, linked feedback, and subtasks when editing)
   const [comments, setComments] = useState<ItemComment[]>([]);
   const [linkedFeedback, setLinkedFeedback] = useState<FeedbackEntry[]>([]);
+  const [subtasksData, setSubtasksData] = useState<SubtasksResponse | null>(null);
   const [loadingExtras, setLoadingExtras] = useState(false);
   const [commentBody, setCommentBody] = useState('');
   const [postingComment, setPostingComment] = useState(false);
 
+  // Inline quick-add & link-existing subtask state
+  const [newSubTitle, setNewSubTitle] = useState('');
+  const [newSubUserId, setNewSubUserId] = useState('');
+  const [newSubTeamId, setNewSubTeamId] = useState('');
+  const [linkSubItemId, setLinkSubItemId] = useState('');
+  const [subtaskBusy, setSubtaskBusy] = useState(false);
+
   const isOrgAdmin =
     currentUserRole === 'owner' || currentUserRole === 'admin';
+
+  const typeMeta = useMemo(
+    () => resolveItemTypeMeta(itemType, itemTypes),
+    [itemType, itemTypes]
+  );
 
   const loadItemExtras = useCallback(async (itemId: string) => {
     setLoadingExtras(true);
     try {
-      const [commentList, fbList] = await Promise.all([
+      const [commentList, fbList, subRes] = await Promise.all([
         api.listItemComments(itemId),
         api.listItemFeedback(itemId),
+        api.listItemSubtasks(itemId),
       ]);
       setComments(commentList);
       setLinkedFeedback(fbList);
+      setSubtasksData(subRes);
     } catch {
       setComments([]);
       setLinkedFeedback([]);
+      setSubtasksData(null);
     } finally {
       setLoadingExtras(false);
     }
@@ -126,9 +172,14 @@ export function ItemModal({
     setError(null);
     setConfirmDelete(false);
     setCommentBody('');
+    setNewSubTitle('');
+    setNewSubUserId('');
+    setNewSubTeamId('');
+    setLinkSubItemId('');
     if (editingItem) {
       setColumnId(editingItem.column_id);
       setSprintId(editingItem.sprint_id ?? '');
+      setParentItemId(editingItem.parent_item_id ?? '');
       setAssigneeUserId(editingItem.assignee_user_id ?? '');
       setAssigneeTeamId(editingItem.assignee_team_id ?? '');
       setItemType(editingItem.item_type);
@@ -146,13 +197,18 @@ export function ItemModal({
           : ''
       );
       setDealContact(editingItem.deal_contact ?? '');
+      setDueDate(editingItem.due_date ?? '');
+      setCustomValues({ ...(editingItem.custom_fields ?? {}) });
       void loadItemExtras(editingItem.id);
     } else {
+      const fallbackType =
+        defaultItemType || itemTypes[0]?.slug || 'task';
       setColumnId(initialColumnId ?? columns[0]?.id ?? '');
       setSprintId(defaultSprintId ?? '');
+      setParentItemId('');
       setAssigneeUserId('');
       setAssigneeTeamId('');
-      setItemType('task');
+      setItemType(fallbackType);
       setTitle('');
       setDescription('');
       setPriority('medium');
@@ -161,8 +217,11 @@ export function ItemModal({
       setStoryPointsInput('');
       setDealValueDollars('');
       setDealContact('');
+      setDueDate('');
+      setCustomValues({});
       setComments([]);
       setLinkedFeedback([]);
+      setSubtasksData(null);
     }
   }, [
     open,
@@ -170,10 +229,80 @@ export function ItemModal({
     initialColumnId,
     columns,
     defaultSprintId,
+    defaultItemType,
+    itemTypes,
     loadItemExtras,
   ]);
 
+  const parentCandidates = useMemo(
+    () =>
+      boardItems.filter(
+        (i) => !i.archived_at && (!editingItem || i.id !== editingItem.id)
+      ),
+    [boardItems, editingItem]
+  );
+
+  const linkableSubtaskCandidates = useMemo(() => {
+    if (!editingItem) return [];
+    const linkedIds = new Set(
+      (subtasksData?.subtasks ?? []).map((s) => s.id)
+    );
+    return boardItems.filter(
+      (i) =>
+        !i.archived_at &&
+        i.id !== editingItem.id &&
+        i.id !== editingItem.parent_item_id &&
+        !linkedIds.has(i.id)
+    );
+  }, [boardItems, editingItem, subtasksData]);
+
+  const linkedParentItem = useMemo(
+    () =>
+      parentItemId
+        ? boardItems.find((i) => i.id === parentItemId) ?? null
+        : null,
+    [boardItems, parentItemId]
+  );
+
   if (!open) return null;
+
+  function buildValidatedCustomFields(): Record<string, unknown> | null {
+    const out: Record<string, unknown> = {};
+    for (const cf of customFields) {
+      const raw = customValues[cf.field_key];
+      if (cf.field_type === 'checkbox') {
+        if (raw === true || raw === false) {
+          out[cf.field_key] = raw;
+        } else if (cf.required) {
+          out[cf.field_key] = false;
+        } else {
+          out[cf.field_key] = null;
+        }
+        continue;
+      }
+      if (raw === undefined || raw === null || raw === '') {
+        if (cf.required) {
+          setError(`Custom field "${cf.label}" is required`);
+          return null;
+        }
+        if (editingItem) {
+          out[cf.field_key] = null;
+        }
+        continue;
+      }
+      if (cf.field_type === 'number') {
+        const n = Number(raw);
+        if (!Number.isFinite(n)) {
+          setError(`Custom field "${cf.label}" must be a valid number`);
+          return null;
+        }
+        out[cf.field_key] = n;
+      } else {
+        out[cf.field_key] = String(raw);
+      }
+    }
+    return out;
+  }
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -183,7 +312,7 @@ export function ItemModal({
     }
 
     let parsedPoints: number | null = null;
-    if (itemType !== 'deal' && storyPointsInput.trim() !== '') {
+    if (typeMeta.show_story_points && storyPointsInput.trim() !== '') {
       const n = Number(storyPointsInput.trim());
       if (!Number.isInteger(n) || n < 0) {
         setError('Story points must be a non-negative integer');
@@ -193,7 +322,7 @@ export function ItemModal({
     }
 
     let parsedDealCents: number | null = null;
-    if (itemType === 'deal' && dealValueDollars.trim() !== '') {
+    if (typeMeta.show_deal_fields && dealValueDollars.trim() !== '') {
       const dollars = Number(dealValueDollars.trim());
       if (!Number.isFinite(dollars) || dollars < 0) {
         setError('Deal value must be a non-negative amount');
@@ -202,29 +331,116 @@ export function ItemModal({
       parsedDealCents = Math.round(dollars * 100);
     }
 
+    const preparedCustomFields = buildValidatedCustomFields();
+    if (preparedCustomFields === null) {
+      return;
+    }
+
+    const showContact =
+      typeMeta.show_deal_fields || Boolean(typeMeta.contact_field_label);
+
     setSaving(true);
     setError(null);
     try {
       await onSubmit({
         column_id: columnId,
         sprint_id: sprintId || null,
+        parent_item_id: parentItemId || null,
         assignee_user_id: assigneeUserId || null,
         assignee_team_id: assigneeTeamId || null,
         item_type: itemType,
         title: title.trim(),
         description: description.trim(),
         priority,
-        severity: itemType === 'bug' ? severity : '',
-        build_version: itemType === 'deal' ? '' : buildVersion.trim(),
-        story_points: itemType === 'deal' ? null : parsedPoints,
-        deal_value_cents: itemType === 'deal' ? parsedDealCents : null,
-        deal_contact: itemType === 'deal' ? dealContact.trim() : '',
+        severity: typeMeta.show_bug_fields ? severity : '',
+        build_version:
+          typeMeta.show_bug_fields || typeMeta.show_story_points
+            ? buildVersion.trim()
+            : '',
+        story_points: typeMeta.show_story_points ? parsedPoints : null,
+        deal_value_cents: typeMeta.show_deal_fields ? parsedDealCents : null,
+        deal_contact: showContact ? dealContact.trim() : '',
+        due_date: typeMeta.show_due_date ? dueDate || null : null,
+        custom_fields: preparedCustomFields,
       });
       onClose();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to save card');
     } finally {
       setSaving(false);
+    }
+  }
+
+  async function handleQuickAddSubtask(e: React.FormEvent) {
+    e.preventDefault();
+    if (!editingItem || !newSubTitle.trim()) return;
+    setSubtaskBusy(true);
+    setError(null);
+    try {
+      const subType =
+        itemTypes.some((t) => t.slug === 'task')
+          ? 'task'
+          : itemTypes[0]?.slug ?? editingItem.item_type;
+      await api.createItem(boardId, {
+        parent_item_id: editingItem.id,
+        item_type: subType,
+        title: newSubTitle.trim(),
+        priority: 'medium',
+        assignee_user_id: newSubUserId || null,
+        assignee_team_id: newSubTeamId || null,
+      });
+      setNewSubTitle('');
+      setNewSubUserId('');
+      setNewSubTeamId('');
+      await Promise.all([
+        loadItemExtras(editingItem.id),
+        onMutated ? onMutated() : Promise.resolve(),
+      ]);
+    } catch (err) {
+      setError(
+        err instanceof ApiError ? err.message : 'Failed to create subtask'
+      );
+    } finally {
+      setSubtaskBusy(false);
+    }
+  }
+
+  async function handleLinkExistingSubtask() {
+    if (!editingItem || !linkSubItemId) return;
+    setSubtaskBusy(true);
+    setError(null);
+    try {
+      await api.updateItem(linkSubItemId, { parent_item_id: editingItem.id });
+      setLinkSubItemId('');
+      await Promise.all([
+        loadItemExtras(editingItem.id),
+        onMutated ? onMutated() : Promise.resolve(),
+      ]);
+    } catch (err) {
+      setError(
+        err instanceof ApiError ? err.message : 'Failed to link subtask'
+      );
+    } finally {
+      setSubtaskBusy(false);
+    }
+  }
+
+  async function handleUnlinkSubtask(subtaskId: string) {
+    if (!editingItem) return;
+    setSubtaskBusy(true);
+    setError(null);
+    try {
+      await api.updateItem(subtaskId, { parent_item_id: null });
+      await Promise.all([
+        loadItemExtras(editingItem.id),
+        onMutated ? onMutated() : Promise.resolve(),
+      ]);
+    } catch (err) {
+      setError(
+        err instanceof ApiError ? err.message : 'Failed to unlink subtask'
+      );
+    } finally {
+      setSubtaskBusy(false);
     }
   }
 
@@ -240,8 +456,8 @@ export function ItemModal({
       );
       setComments((prev) => [...prev, created]);
       setCommentBody('');
-      if (onCommentMutated) {
-        await onCommentMutated();
+      if (onMutated) {
+        await onMutated();
       }
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Failed to add comment');
@@ -290,11 +506,18 @@ export function ItemModal({
     }
   }
 
+  const subtaskTotal = subtasksData?.subtask_total ?? 0;
+  const subtaskDone = subtasksData?.subtask_done ?? 0;
+  const subtaskPct =
+    subtaskTotal === 0 ? 0 : Math.round((subtaskDone / subtaskTotal) * 100);
+  const showContactInput =
+    typeMeta.show_deal_fields || Boolean(typeMeta.contact_field_label);
+
   return (
     <div className="fixed inset-0 z-40 flex justify-end bg-black/55">
       <div className="flex h-full w-full max-w-2xl flex-col border-l border-slate-200 dark:border-slate-700 bg-white dark:bg-[#2A323D] shadow-2xl">
         <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-700 px-6 py-4">
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 min-w-0">
             <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
               {editingItem ? 'Card Details' : 'New Card'}
             </h2>
@@ -325,7 +548,7 @@ export function ItemModal({
                 autoFocus={!editingItem}
                 value={title}
                 onChange={(e) => setTitle(e.target.value)}
-                placeholder="Fix crash when loading saved game"
+                placeholder="Card title"
                 className="w-full rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-[#1E242B] px-3 py-2 text-sm text-slate-900 dark:text-slate-100 focus:border-[#C59B27] focus:outline-none"
               />
             </div>
@@ -337,12 +560,22 @@ export function ItemModal({
                 </label>
                 <select
                   value={itemType}
-                  onChange={(e) => setItemType(e.target.value as ItemType)}
+                  onChange={(e) => setItemType(e.target.value)}
                   className="w-full rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-[#1E242B] px-2.5 py-2 text-xs text-slate-900 dark:text-slate-100 focus:border-[#C59B27] focus:outline-none"
                 >
-                  <option value="task">Task</option>
-                  <option value="bug">Bug</option>
-                  <option value="deal">Deal</option>
+                  {itemTypes.length > 0 ? (
+                    itemTypes.map((t) => (
+                      <option key={t.slug} value={t.slug}>
+                        {t.label}
+                      </option>
+                    ))
+                  ) : (
+                    <>
+                      <option value="task">Task</option>
+                      <option value="bug">Bug</option>
+                      <option value="deal">Deal</option>
+                    </>
+                  )}
                 </select>
               </div>
 
@@ -362,7 +595,7 @@ export function ItemModal({
                 </select>
               </div>
 
-              {!editingItem && (
+              {!editingItem ? (
                 <div className="col-span-2 sm:col-span-1">
                   <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
                     Column
@@ -379,8 +612,69 @@ export function ItemModal({
                     ))}
                   </select>
                 </div>
+              ) : (
+                typeMeta.show_due_date && (
+                  <div className="col-span-2 sm:col-span-1">
+                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                      Due Date
+                    </label>
+                    <input
+                      type="date"
+                      value={dueDate}
+                      onChange={(e) => setDueDate(e.target.value)}
+                      className="w-full rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-[#1E242B] px-2.5 py-2 text-xs text-slate-900 dark:text-slate-100 focus:border-[#C59B27] focus:outline-none"
+                    />
+                  </div>
+                )
               )}
             </div>
+
+            {!editingItem && typeMeta.show_due_date && (
+              <div>
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                  Due Date (optional)
+                </label>
+                <input
+                  type="date"
+                  value={dueDate}
+                  onChange={(e) => setDueDate(e.target.value)}
+                  className="w-full sm:w-56 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-[#1E242B] px-2.5 py-2 text-xs text-slate-900 dark:text-slate-100 focus:border-[#C59B27] focus:outline-none"
+                />
+              </div>
+            )}
+
+            {/* Parent Card link */}
+            {parentCandidates.length > 0 && (
+              <div>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                    Parent Card (optional — makes this card a linked subtask)
+                  </label>
+                  {linkedParentItem && (
+                    <button
+                      type="button"
+                      onClick={() => onSelectItem(linkedParentItem)}
+                      className="inline-flex items-center gap-0.5 text-[11px] font-medium text-[#8c6b12] dark:text-[#D4AF37] hover:underline"
+                    >
+                      Open Parent
+                      <ArrowUpRight className="h-3 w-3" />
+                    </button>
+                  )}
+                </div>
+                <select
+                  value={parentItemId}
+                  onChange={(e) => setParentItemId(e.target.value)}
+                  className="w-full rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-[#1E242B] px-2.5 py-2 text-xs text-slate-900 dark:text-slate-100 focus:border-[#C59B27] focus:outline-none"
+                >
+                  <option value="">None (top-level card)</option>
+                  {parentCandidates.map((cand) => (
+                    <option key={cand.id} value={cand.id}>
+                      {cand.title}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
 
             {/* Flexible Team & Individual Assignment */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -441,54 +735,62 @@ export function ItemModal({
               </div>
             )}
 
-            {itemType === 'deal' ? (
+            {/* Dynamic Deal / Contact fields */}
+            {showContactInput && (
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                    Deal Value (USD)
-                  </label>
-                  <input
-                    type="number"
-                    min={0}
-                    step="0.01"
-                    value={dealValueDollars}
-                    onChange={(e) => setDealValueDollars(e.target.value)}
-                    placeholder="25000"
-                    className="w-full rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-[#1E242B] px-3 py-2 text-xs text-slate-900 dark:text-slate-100 focus:border-[#C59B27] focus:outline-none"
-                  />
-                </div>
+                {typeMeta.show_deal_fields && (
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                      Value / Comp (USD)
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      step="0.01"
+                      value={dealValueDollars}
+                      onChange={(e) => setDealValueDollars(e.target.value)}
+                      placeholder="25000"
+                      className="w-full rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-[#1E242B] px-3 py-2 text-xs text-slate-900 dark:text-slate-100 focus:border-[#C59B27] focus:outline-none"
+                    />
+                  </div>
+                )}
 
-                <div>
+                <div className={typeMeta.show_deal_fields ? '' : 'sm:col-span-2'}>
                   <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                    Deal Contact
+                    {typeMeta.contact_field_label ?? 'Contact'}
                   </label>
                   <input
                     type="text"
                     value={dealContact}
                     onChange={(e) => setDealContact(e.target.value)}
-                    placeholder="claire.cho@lanternlight.example"
+                    placeholder="name@example.org"
                     className="w-full rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-[#1E242B] px-3 py-2 text-xs text-slate-900 dark:text-slate-100 focus:border-[#C59B27] focus:outline-none"
                   />
                 </div>
               </div>
-            ) : (
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                    Story Points
-                  </label>
-                  <input
-                    type="number"
-                    min={0}
-                    step={1}
-                    value={storyPointsInput}
-                    onChange={(e) => setStoryPointsInput(e.target.value)}
-                    placeholder="3"
-                    className="w-full rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-[#1E242B] px-3 py-2 text-xs text-slate-900 dark:text-slate-100 focus:border-[#C59B27] focus:outline-none"
-                  />
-                </div>
+            )}
 
-                {itemType === 'bug' && (
+            {/* Dynamic Engineering / Bug fields */}
+            {(typeMeta.show_story_points || typeMeta.show_bug_fields) && (
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                {typeMeta.show_story_points && (
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                      Story Points
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      step={1}
+                      value={storyPointsInput}
+                      onChange={(e) => setStoryPointsInput(e.target.value)}
+                      placeholder="3"
+                      className="w-full rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-[#1E242B] px-3 py-2 text-xs text-slate-900 dark:text-slate-100 focus:border-[#C59B27] focus:outline-none"
+                    />
+                  </div>
+                )}
+
+                {typeMeta.show_bug_fields && (
                   <div>
                     <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
                       Severity
@@ -509,7 +811,13 @@ export function ItemModal({
                   </div>
                 )}
 
-                <div className={itemType === 'bug' ? '' : 'sm:col-span-2'}>
+                <div
+                  className={
+                    typeMeta.show_bug_fields && typeMeta.show_story_points
+                      ? ''
+                      : 'sm:col-span-2'
+                  }
+                >
                   <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
                     Build / Release tag
                   </label>
@@ -524,6 +832,108 @@ export function ItemModal({
               </div>
             )}
 
+            {/* Per-Board Custom Fields */}
+            {customFields.length > 0 && (
+              <div className="rounded-lg border border-slate-200 dark:border-slate-700 bg-[#F8F9FA] dark:bg-[#1E242B] p-3.5 space-y-3">
+                <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                  Board Fields
+                </p>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  {customFields.map((cf) => {
+                    const val = customValues[cf.field_key];
+                    return (
+                      <div key={cf.id}>
+                        <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                          {cf.label}
+                          {cf.required && (
+                            <span className="ml-0.5 text-rose-500">*</span>
+                          )}
+                        </label>
+                        {cf.field_type === 'select' ? (
+                          <select
+                            required={cf.required}
+                            value={typeof val === 'string' ? val : ''}
+                            onChange={(e) =>
+                              setCustomValues((prev) => ({
+                                ...prev,
+                                [cf.field_key]: e.target.value,
+                              }))
+                            }
+                            className="w-full rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-[#2A323D] px-2.5 py-1.5 text-xs text-slate-900 dark:text-slate-100 focus:border-[#C59B27] focus:outline-none"
+                          >
+                            <option value="">—</option>
+                            {cf.options.map((opt) => (
+                              <option key={opt} value={opt}>
+                                {opt}
+                              </option>
+                            ))}
+                          </select>
+                        ) : cf.field_type === 'checkbox' ? (
+                          <label className="inline-flex items-center gap-2 text-xs text-slate-700 dark:text-slate-200 py-1 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={val === true}
+                              onChange={(e) =>
+                                setCustomValues((prev) => ({
+                                  ...prev,
+                                  [cf.field_key]: e.target.checked,
+                                }))
+                              }
+                              className="h-4 w-4 rounded accent-[#C59B27]"
+                            />
+                            <span>{val === true ? 'Yes' : 'No'}</span>
+                          </label>
+                        ) : cf.field_type === 'date' ? (
+                          <input
+                            type="date"
+                            required={cf.required}
+                            value={typeof val === 'string' ? val : ''}
+                            onChange={(e) =>
+                              setCustomValues((prev) => ({
+                                ...prev,
+                                [cf.field_key]: e.target.value,
+                              }))
+                            }
+                            className="w-full rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-[#2A323D] px-2.5 py-1.5 text-xs text-slate-900 dark:text-slate-100 focus:border-[#C59B27] focus:outline-none"
+                          />
+                        ) : cf.field_type === 'number' ? (
+                          <input
+                            type="number"
+                            step="any"
+                            required={cf.required}
+                            value={
+                              val !== undefined && val !== null ? String(val) : ''
+                            }
+                            onChange={(e) =>
+                              setCustomValues((prev) => ({
+                                ...prev,
+                                [cf.field_key]: e.target.value,
+                              }))
+                            }
+                            className="w-full rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-[#2A323D] px-2.5 py-1.5 text-xs text-slate-900 dark:text-slate-100 focus:border-[#C59B27] focus:outline-none"
+                          />
+                        ) : (
+                          <input
+                            type="text"
+                            maxLength={500}
+                            required={cf.required}
+                            value={typeof val === 'string' ? val : ''}
+                            onChange={(e) =>
+                              setCustomValues((prev) => ({
+                                ...prev,
+                                [cf.field_key]: e.target.value,
+                              }))
+                            }
+                            className="w-full rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-[#2A323D] px-2.5 py-1.5 text-xs text-slate-900 dark:text-slate-100 focus:border-[#C59B27] focus:outline-none"
+                          />
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
             <div>
               <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
                 Description
@@ -532,7 +942,7 @@ export function ItemModal({
                 rows={3}
                 value={description}
                 onChange={(e) => setDescription(e.target.value)}
-                placeholder="Steps to reproduce or acceptance criteria…"
+                placeholder="Notes, steps to reproduce, or checklist details…"
                 className="w-full rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-[#1E242B] px-3 py-2 text-sm text-slate-900 dark:text-slate-100 focus:border-[#C59B27] focus:outline-none"
               />
             </div>
@@ -543,6 +953,186 @@ export function ItemModal({
               </p>
             )}
           </form>
+
+          {/* Linked Subtasks Section */}
+          {editingItem && (
+            <div className="border-t border-slate-200 dark:border-slate-700 pt-5 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5">
+                  <ListChecks className="h-3.5 w-3.5 text-[#C59B27] dark:text-[#D4AF37]" />
+                  <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                    Subtasks ({subtaskDone}/{subtaskTotal} done)
+                  </h3>
+                </div>
+                {subtaskTotal > 0 && (
+                  <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                    {subtaskPct}%
+                  </span>
+                )}
+              </div>
+
+              {subtaskTotal > 0 && (
+                <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-slate-700/80">
+                  <div
+                    className="h-full rounded-full bg-emerald-500 transition-all duration-300"
+                    style={{ width: `${subtaskPct}%` }}
+                  />
+                </div>
+              )}
+
+              {loadingExtras ? (
+                <p className="text-xs text-slate-400">Loading subtasks…</p>
+              ) : (subtasksData?.subtasks ?? []).length === 0 ? (
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  No linked subtasks yet. Add one below or link an existing card on this board.
+                </p>
+              ) : (
+                <div className="space-y-1.5">
+                  {subtasksData!.subtasks.map((sub) => {
+                    const targetItem = boardItems.find((i) => i.id === sub.id);
+                    return (
+                      <div
+                        key={sub.id}
+                        className="flex items-center justify-between gap-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-[#F8F9FA] dark:bg-[#1E242B] px-3 py-2"
+                      >
+                        <div className="flex items-center gap-2 min-w-0">
+                          {sub.is_done_column ? (
+                            <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-500" />
+                          ) : (
+                            <Circle className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                          )}
+                          <div className="min-w-0">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (targetItem) onSelectItem(targetItem);
+                              }}
+                              className={`text-left text-xs font-medium hover:underline truncate block ${
+                                sub.is_done_column
+                                  ? 'line-through text-slate-500 dark:text-slate-400'
+                                  : 'text-slate-900 dark:text-slate-100'
+                              }`}
+                            >
+                              {sub.title}
+                            </button>
+                            <div className="flex flex-wrap items-center gap-1.5 text-[10px] text-slate-500 dark:text-slate-400">
+                              <span className="rounded bg-slate-200/80 dark:bg-[#2A323D] px-1.5 py-0.5 font-medium">
+                                {sub.column_name}
+                              </span>
+                              {sub.assignee_team_name && (
+                                <span>{sub.assignee_team_name}</span>
+                              )}
+                              {sub.assignee_display_name ? (
+                                <span>· {sub.assignee_display_name}</span>
+                              ) : (
+                                sub.assignee_team_name && (
+                                  <span className="text-[#8c6b12] dark:text-[#D4AF37] font-medium">
+                                    · Needs Assignee
+                                  </span>
+                                )
+                              )}
+                              {sub.due_date && (
+                                <span className="font-mono">
+                                  · {sub.due_date}
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                        </div>
+
+                        <button
+                          type="button"
+                          disabled={subtaskBusy}
+                          title="Unlink from parent"
+                          onClick={() => void handleUnlinkSubtask(sub.id)}
+                          className="rounded p-1 text-slate-400 hover:text-red-500 shrink-0"
+                        >
+                          <Unlink className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
+              {/* Quick-add subtask */}
+              <form
+                onSubmit={handleQuickAddSubtask}
+                className="rounded-lg border border-slate-200 dark:border-slate-700 bg-[#F8F9FA] dark:bg-[#1E242B] p-2.5 space-y-2"
+              >
+                <div className="flex gap-2">
+                  <input
+                    type="text"
+                    value={newSubTitle}
+                    onChange={(e) => setNewSubTitle(e.target.value)}
+                    placeholder="Quick-add a linked subtask…"
+                    className="flex-1 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-[#2A323D] px-2.5 py-1.5 text-xs text-slate-900 dark:text-slate-100 focus:border-[#C59B27] focus:outline-none"
+                  />
+                  <button
+                    type="submit"
+                    disabled={subtaskBusy || !newSubTitle.trim()}
+                    className="inline-flex items-center gap-1 rounded-lg bg-[#C59B27] hover:bg-[#b58d20] dark:bg-[#D4AF37] dark:hover:bg-[#c5a028] px-2.5 py-1.5 text-xs font-semibold text-slate-950 disabled:opacity-50"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    Add
+                  </button>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <select
+                    value={newSubTeamId}
+                    onChange={(e) => setNewSubTeamId(e.target.value)}
+                    className="rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-[#2A323D] px-2 py-1 text-[11px] text-slate-800 dark:text-slate-100 focus:border-[#C59B27] focus:outline-none"
+                  >
+                    <option value="">Subtask team (optional)</option>
+                    {teams.map((t) => (
+                      <option key={t.id} value={t.id}>
+                        {t.name}
+                      </option>
+                    ))}
+                  </select>
+                  <select
+                    value={newSubUserId}
+                    onChange={(e) => setNewSubUserId(e.target.value)}
+                    className="rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-[#2A323D] px-2 py-1 text-[11px] text-slate-800 dark:text-slate-100 focus:border-[#C59B27] focus:outline-none"
+                  >
+                    <option value="">Subtask assignee (optional)</option>
+                    {members.map((m) => (
+                      <option key={m.user_id} value={m.user_id}>
+                        {m.display_name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </form>
+
+              {/* Link existing board card as subtask */}
+              {linkableSubtaskCandidates.length > 0 && (
+                <div className="flex items-center gap-2">
+                  <select
+                    value={linkSubItemId}
+                    onChange={(e) => setLinkSubItemId(e.target.value)}
+                    className="flex-1 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-[#1E242B] px-2.5 py-1.5 text-[11px] text-slate-800 dark:text-slate-100 focus:border-[#C59B27] focus:outline-none"
+                  >
+                    <option value="">Link existing board card as subtask…</option>
+                    {linkableSubtaskCandidates.map((cand) => (
+                      <option key={cand.id} value={cand.id}>
+                        {cand.title}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    disabled={subtaskBusy || !linkSubItemId}
+                    onClick={() => void handleLinkExistingSubtask()}
+                    className="inline-flex items-center gap-1 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-[#1E242B] hover:border-[#C59B27] px-2.5 py-1.5 text-[11px] font-medium text-slate-700 dark:text-slate-200 disabled:opacity-50"
+                  >
+                    <Link2 className="h-3 w-3" />
+                    Link
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
 
           {/* Linked Feedback Reports */}
           {editingItem && (

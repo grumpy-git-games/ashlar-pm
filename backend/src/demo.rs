@@ -1,4 +1,5 @@
 use chrono::{Duration, Utc};
+use serde_json::json;
 use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
@@ -6,7 +7,7 @@ use crate::{
     auth::{generate_session_token, hash_password},
     error::AppResult,
     notifications::{handle_assignment_transition_tx, AssignmentTransition, InAppDbSink},
-    routes::sprints::recalculate_active_sprint_snapshot,
+    routes::{auth::seed_default_item_types_tx, sprints::recalculate_active_sprint_snapshot},
 };
 
 pub const DEMO_USER_EMAIL: &str = "ashlar@example.com";
@@ -31,6 +32,7 @@ pub const DEMO_TEAMMATES: &[(&str, &str, &str)] = &[
         "Sam Rivera (Gameplay QA)",
         "member",
     ),
+    ("hr.lead@ashlar.demo", "Elena Vance (HR Lead)", "member"),
 ];
 
 pub fn is_demo_email(email: &str) -> bool {
@@ -44,6 +46,7 @@ struct DemoRoster {
     maya_id: Uuid,
     devon_id: Uuid,
     sam_id: Uuid,
+    hr_lead_id: Uuid,
 }
 
 // Deterministic advisory lock key for serializing demo seeding/resetting.
@@ -78,6 +81,7 @@ pub async fn seed_demo_workspace_if_needed(pool: &PgPool) -> AppResult<()> {
         .await?;
 
     let org_id = ensure_demo_org(&mut tx).await?;
+    seed_default_item_types_tx(&mut tx, org_id).await?;
     let user_id = ensure_demo_user(&mut tx, &password_hash).await?;
     ensure_demo_exclusive_membership(&mut tx, org_id, user_id).await?;
     let roster = ensure_demo_teammates(&mut tx, org_id, user_id, &teammate_password_hash).await?;
@@ -134,12 +138,24 @@ pub async fn reset_demo_workspace(
         .execute(&mut *tx)
         .await?;
 
+    sqlx::query("DELETE FROM board_categories WHERE organization_id = $1")
+        .bind(demo_org_id)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query(
+        "DELETE FROM organization_item_types WHERE organization_id = $1 AND is_system = false",
+    )
+    .bind(demo_org_id)
+    .execute(&mut *tx)
+    .await?;
+    seed_default_item_types_tx(&mut tx, demo_org_id).await?;
+
     let roster =
         ensure_demo_teammates(&mut tx, demo_org_id, demo_user_id, &teammate_password_hash).await?;
     populate_demo_org_data(&mut tx, demo_org_id, roster).await?;
 
     tx.commit().await?;
-    Ok(2)
+    Ok(3)
 }
 
 async fn ensure_demo_org(tx: &mut Transaction<'_, Postgres>) -> AppResult<Uuid> {
@@ -284,7 +300,21 @@ async fn ensure_demo_teammates(
         maya_id: ids[0],
         devon_id: ids[1],
         sam_id: ids[2],
+        hr_lead_id: ids[3],
     })
+}
+
+struct DemoCategories {
+    gamedev_id: Uuid,
+    bizdev_id: Uuid,
+    hr_id: Uuid,
+}
+
+struct DemoTeams {
+    gameplay_id: Uuid,
+    art_id: Uuid,
+    prod_id: Uuid,
+    hr_id: Uuid,
 }
 
 async fn populate_demo_org_data(
@@ -292,9 +322,129 @@ async fn populate_demo_org_data(
     org_id: Uuid,
     roster: DemoRoster,
 ) -> AppResult<()> {
-    let (gameplay_team_id, art_team_id, prod_team_id) = seed_demo_teams(tx, org_id, roster).await?;
-    seed_game_dev_board(tx, org_id, roster, gameplay_team_id, art_team_id).await?;
-    seed_biz_dev_board(tx, org_id, roster, prod_team_id).await?;
+    let categories = seed_demo_categories(tx, org_id).await?;
+    seed_demo_custom_item_types(tx, org_id).await?;
+    let teams = seed_demo_teams(tx, org_id, roster).await?;
+    seed_game_dev_board(
+        tx,
+        org_id,
+        roster,
+        categories.gamedev_id,
+        teams.gameplay_id,
+        teams.art_id,
+    )
+    .await?;
+    seed_biz_dev_board(tx, org_id, roster, categories.bizdev_id, teams.prod_id).await?;
+    seed_hr_board(tx, org_id, roster, categories.hr_id, teams.hr_id).await?;
+    Ok(())
+}
+
+async fn seed_demo_categories(
+    tx: &mut Transaction<'_, Postgres>,
+    org_id: Uuid,
+) -> AppResult<DemoCategories> {
+    let gamedev_id = Uuid::new_v4();
+    let bizdev_id = Uuid::new_v4();
+    let hr_id = Uuid::new_v4();
+
+    let defs = [
+        (gamedev_id, "Game Dev", "sky", 0),
+        (bizdev_id, "Business Dev", "brass", 1),
+        (hr_id, "Human Resources", "emerald", 2),
+    ];
+
+    for (id, name, color, pos) in defs {
+        sqlx::query(
+            r#"
+            INSERT INTO board_categories (id, organization_id, name, color, position)
+            VALUES ($1, $2, $3, $4, $5)
+            "#,
+        )
+        .bind(id)
+        .bind(org_id)
+        .bind(name)
+        .bind(color)
+        .bind(pos)
+        .execute(&mut **tx)
+        .await?;
+    }
+
+    Ok(DemoCategories {
+        gamedev_id,
+        bizdev_id,
+        hr_id,
+    })
+}
+
+async fn seed_demo_custom_item_types(
+    tx: &mut Transaction<'_, Postgres>,
+    org_id: Uuid,
+) -> AppResult<()> {
+    struct CustomTypeSeed {
+        slug: &'static str,
+        label: &'static str,
+        color: &'static str,
+        icon: &'static str,
+        show_deal_fields: bool,
+        contact_field_label: Option<&'static str>,
+        position: i32,
+    }
+
+    const HR_TYPES: &[CustomTypeSeed] = &[
+        CustomTypeSeed {
+            slug: "candidate",
+            label: "Candidate",
+            color: "emerald",
+            icon: "user-plus",
+            show_deal_fields: true,
+            contact_field_label: Some("Candidate / Employee"),
+            position: 3,
+        },
+        CustomTypeSeed {
+            slug: "onboarding",
+            label: "Onboarding",
+            color: "violet",
+            icon: "clipboard-check",
+            show_deal_fields: false,
+            contact_field_label: Some("Candidate / Employee"),
+            position: 4,
+        },
+        CustomTypeSeed {
+            slug: "policy",
+            label: "Policy",
+            color: "indigo",
+            icon: "shield-check",
+            show_deal_fields: false,
+            contact_field_label: None,
+            position: 5,
+        },
+    ];
+
+    for t in HR_TYPES {
+        sqlx::query(
+            r#"
+            INSERT INTO organization_item_types (
+                id, organization_id, slug, label, color, icon,
+                show_bug_fields, show_story_points, show_deal_fields, show_due_date,
+                contact_field_label, is_system, position
+            )
+            VALUES ($1, $2, $3, $4, $5, $6, false, false, $7, true, $8, false, $9)
+            ON CONFLICT (organization_id, slug) DO NOTHING
+            "#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(org_id)
+        .bind(t.slug)
+        .bind(t.label)
+        .bind(t.color)
+        .bind(t.icon)
+        .bind(t.show_deal_fields)
+        .bind(t.contact_field_label)
+        .bind(t.position)
+        .execute(&mut **tx)
+        .await?;
+    }
+
     Ok(())
 }
 
@@ -302,90 +452,145 @@ async fn seed_demo_teams(
     tx: &mut Transaction<'_, Postgres>,
     org_id: Uuid,
     roster: DemoRoster,
-) -> AppResult<(Uuid, Uuid, Uuid)> {
+) -> AppResult<DemoTeams> {
     let gameplay_id = Uuid::new_v4();
     let art_id = Uuid::new_v4();
     let prod_id = Uuid::new_v4();
+    let hr_id = Uuid::new_v4();
 
-    // Gameplay Engineering led by Ashlar Demo (owner), includes Maya Lin (admin) & Sam Rivera (member).
-    // Art & Audio led by Devon Park (org 'member' demonstrating Team Leader autonomy), includes Sam & Ashlar Demo.
-    // Production & BizDev led by Ashlar Demo (owner), includes Maya Lin (admin) — gates access to BizDev board.
-    let team_specs: [(Uuid, &str, &str, Uuid, &[Uuid]); 3] = [
-        (
-            gameplay_id,
-            "Gameplay Engineering",
-            "Core combat, physics, performance, and build stability",
-            roster.owner_id,
-            &[roster.owner_id, roster.maya_id, roster.sam_id],
-        ),
-        (
-            art_id,
-            "Art & Audio",
-            "Environment shaders, UI polish, and FMOD soundscapes",
-            roster.devon_id,
-            &[roster.devon_id, roster.sam_id, roster.owner_id],
-        ),
-        (
-            prod_id,
-            "Production & BizDev",
-            "Publisher outreach, contracts, grants, and executive studio planning",
-            roster.owner_id,
-            &[roster.owner_id, roster.maya_id],
-        ),
+    struct TeamSeed<'a> {
+        id: Uuid,
+        name: &'a str,
+        description: &'a str,
+        team_type: &'a str,
+        parent_team_id: Option<Uuid>,
+        leader_id: Uuid,
+        members: &'a [(Uuid, &'a str, bool)],
+    }
+
+    // Gameplay Engineering (Department) led by Ashlar Demo (owner), with Maya Lin as roster co-manager.
+    // Art & Audio (Squad under Gameplay Engineering) led by Devon Park (org 'member').
+    // Production & BizDev (Department) led by Ashlar Demo, includes Maya Lin — gates BizDev board.
+    // People & HR (Department) led by Elena Vance (hr.lead@ashlar.demo, org 'member') — gates confidential HR board.
+    let team_specs = [
+        TeamSeed {
+            id: gameplay_id,
+            name: "Gameplay Engineering",
+            description: "Core combat, physics, performance, and build stability",
+            team_type: "Department",
+            parent_team_id: None,
+            leader_id: roster.owner_id,
+            members: &[
+                (roster.owner_id, "Studio Director", true),
+                (roster.maya_id, "Tech Director", true),
+                (roster.sam_id, "Gameplay QA", false),
+            ],
+        },
+        TeamSeed {
+            id: art_id,
+            name: "Art & Audio",
+            description: "Environment shaders, UI polish, and FMOD soundscapes",
+            team_type: "Squad",
+            parent_team_id: Some(gameplay_id),
+            leader_id: roster.devon_id,
+            members: &[
+                (roster.devon_id, "Art Lead", true),
+                (roster.sam_id, "QA Liaison", false),
+                (roster.owner_id, "Producer", false),
+            ],
+        },
+        TeamSeed {
+            id: prod_id,
+            name: "Production & BizDev",
+            description: "Publisher outreach, contracts, grants, and executive studio planning",
+            team_type: "Department",
+            parent_team_id: None,
+            leader_id: roster.owner_id,
+            members: &[
+                (roster.owner_id, "Executive Producer", true),
+                (roster.maya_id, "Technical Producer", false),
+            ],
+        },
+        TeamSeed {
+            id: hr_id,
+            name: "People & HR",
+            description:
+                "Recruiting, confidential offers, onboarding checklists, and studio policies",
+            team_type: "Department",
+            parent_team_id: None,
+            leader_id: roster.hr_lead_id,
+            members: &[
+                (roster.hr_lead_id, "HR Lead", true),
+                (roster.owner_id, "Executive Sponsor", false),
+            ],
+        },
     ];
 
-    for (team_id, name, desc, leader_id, member_ids) in team_specs {
+    for spec in team_specs {
         sqlx::query(
             r#"
-            INSERT INTO teams (id, organization_id, name, description, leader_user_id)
-            VALUES ($1, $2, $3, $4, $5)
+            INSERT INTO teams (id, organization_id, name, description, team_type, parent_team_id, leader_user_id)
+            VALUES ($1, $2, $3, $4, $5, $6, $7)
             "#,
         )
-        .bind(team_id)
+        .bind(spec.id)
         .bind(org_id)
-        .bind(name)
-        .bind(desc)
-        .bind(leader_id)
+        .bind(spec.name)
+        .bind(spec.description)
+        .bind(spec.team_type)
+        .bind(spec.parent_team_id)
+        .bind(spec.leader_id)
         .execute(&mut **tx)
         .await?;
 
-        for &member_id in member_ids {
+        for &(member_id, team_role, can_manage_roster) in spec.members {
             sqlx::query(
                 r#"
-                INSERT INTO team_members (team_id, organization_id, user_id)
-                VALUES ($1, $2, $3)
+                INSERT INTO team_members (team_id, organization_id, user_id, team_role, can_manage_roster)
+                VALUES ($1, $2, $3, $4, $5)
                 ON CONFLICT (team_id, user_id) DO NOTHING
                 "#,
             )
-            .bind(team_id)
+            .bind(spec.id)
             .bind(org_id)
             .bind(member_id)
+            .bind(team_role)
+            .bind(can_manage_roster)
             .execute(&mut **tx)
             .await?;
         }
     }
 
-    Ok((gameplay_id, art_id, prod_id))
+    Ok(DemoTeams {
+        gameplay_id,
+        art_id,
+        prod_id,
+        hr_id,
+    })
 }
 
 async fn seed_game_dev_board(
     tx: &mut Transaction<'_, Postgres>,
     org_id: Uuid,
     roster: DemoRoster,
+    category_id: Uuid,
     gameplay_team_id: Uuid,
     art_team_id: Uuid,
 ) -> AppResult<()> {
     let board_id = Uuid::new_v4();
     sqlx::query(
         r#"
-        INSERT INTO boards (id, organization_id, name, description, gamification_enabled)
-        VALUES ($1, $2, $3, $4, true)
+        INSERT INTO boards (
+            id, organization_id, name, description, gamification_enabled, category_id, visibility
+        )
+        VALUES ($1, $2, $3, $4, true, $5, 'org')
         "#,
     )
     .bind(board_id)
     .bind(org_id)
     .bind("Clockwork Orchard — Alpha")
     .bind("Core alpha gameplay loop, playtest bug triage, and sprint burndown")
+    .bind(category_id)
     .execute(&mut **tx)
     .await?;
 
@@ -876,6 +1081,105 @@ async fn seed_game_dev_board(
         .await?;
     }
 
+    // Seed a Milestone parent card (outside Sprint 4 so burndown totals remain exact at 42 pts)
+    // with 3 linked subtasks showing live rollup progress (1/3 done) across teams.
+    let milestone_parent_id = Uuid::new_v4();
+    sqlx::query(
+        r#"
+        INSERT INTO items (
+            id, organization_id, board_id, column_id, assignee_user_id, assignee_team_id,
+            item_type, title, description, priority, build_version, due_date,
+            position, created_by
+        )
+        VALUES ($1, $2, $3, $4, $5, $6, 'task', $7, $8, 'high', 'v0.4.2-alpha', $9, $10, $11)
+        "#,
+    )
+    .bind(milestone_parent_id)
+    .bind(org_id)
+    .bind(board_id)
+    .bind(col_ids[1].0) // In Progress
+    .bind(roster.owner_id)
+    .bind(gameplay_team_id)
+    .bind("Milestone: Public Alpha Demo Package")
+    .bind("End-to-end checklist for locking Steam Next Fest demo build, trailer capture, and QA sign-off.")
+    .bind(today + Duration::days(6))
+    .bind(col_positions[1])
+    .bind(roster.owner_id)
+    .execute(&mut **tx)
+    .await?;
+    col_positions[1] += 1;
+
+    struct MilestoneSubtaskSeed<'a> {
+        col_idx: usize,
+        title: &'a str,
+        description: &'a str,
+        user_id: Option<Uuid>,
+        team_id: Option<Uuid>,
+        due_offset: i64,
+    }
+
+    let milestone_subtasks = [
+        MilestoneSubtaskSeed {
+            col_idx: 3, // Done
+            title: "Lock vertical slice save-file schema migration",
+            description: "Confirm clean upgrade from v0.4.1 saves without losing unlocked seeds.",
+            user_id: Some(roster.maya_id),
+            team_id: Some(gameplay_team_id),
+            due_offset: -1,
+        },
+        MilestoneSubtaskSeed {
+            col_idx: 2, // Playtest QA
+            title: "Capture 60fps 1440p orchard combat B-roll",
+            description: "Record twilight biome boss parry showcase for Steam store page.",
+            user_id: Some(roster.devon_id),
+            team_id: Some(art_team_id),
+            due_offset: 3,
+        },
+        MilestoneSubtaskSeed {
+            col_idx: 0, // Backlog
+            title: "Run full controller smoke test on Steam Deck OLED",
+            description: "Verify suspend/resume, glyph prompts, and 45fps frame pacing.",
+            user_id: Some(roster.sam_id),
+            team_id: Some(gameplay_team_id),
+            due_offset: 5,
+        },
+    ];
+
+    for sub in milestone_subtasks {
+        let (sub_col_id, sub_is_done) = col_ids[sub.col_idx];
+        let sub_pos = col_positions[sub.col_idx];
+        col_positions[sub.col_idx] += 1;
+        sqlx::query(
+            r#"
+            INSERT INTO items (
+                id, organization_id, board_id, column_id, parent_item_id,
+                assignee_user_id, assignee_team_id, item_type, title, description,
+                priority, build_version, due_date, position, created_by, completed_at
+            )
+            VALUES (
+                $1, $2, $3, $4, $5, $6, $7, 'task', $8, $9,
+                'medium', 'v0.4.2-alpha', $10, $11, $12,
+                CASE WHEN $13 THEN now() - interval '1 day' ELSE NULL END
+            )
+            "#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(org_id)
+        .bind(board_id)
+        .bind(sub_col_id)
+        .bind(milestone_parent_id)
+        .bind(sub.user_id)
+        .bind(sub.team_id)
+        .bind(sub.title)
+        .bind(sub.description)
+        .bind(today + Duration::days(sub.due_offset))
+        .bind(sub_pos)
+        .bind(roster.owner_id)
+        .bind(sub_is_done)
+        .execute(&mut **tx)
+        .await?;
+    }
+
     Ok(())
 }
 
@@ -883,19 +1187,24 @@ async fn seed_biz_dev_board(
     tx: &mut Transaction<'_, Postgres>,
     org_id: Uuid,
     roster: DemoRoster,
+    category_id: Uuid,
     prod_team_id: Uuid,
 ) -> AppResult<()> {
     let board_id = Uuid::new_v4();
     sqlx::query(
         r#"
-        INSERT INTO boards (id, organization_id, name, description, gamification_enabled)
-        VALUES ($1, $2, $3, $4, false)
+        INSERT INTO boards (
+            id, organization_id, name, description, gamification_enabled,
+            category_id, visibility, default_item_type
+        )
+        VALUES ($1, $2, $3, $4, false, $5, 'restricted', 'deal')
         "#,
     )
     .bind(board_id)
     .bind(org_id)
     .bind("Publisher & B2B Outreach")
     .bind("Indie publisher pitches, platform showcase deals, and B2B licensing pipeline")
+    .bind(category_id)
     .execute(&mut **tx)
     .await?;
 
@@ -1077,6 +1386,403 @@ async fn seed_biz_dev_board(
         .bind(is_done)
         .execute(&mut **tx)
         .await?;
+    }
+
+    Ok(())
+}
+
+async fn seed_hr_board(
+    tx: &mut Transaction<'_, Postgres>,
+    org_id: Uuid,
+    roster: DemoRoster,
+    category_id: Uuid,
+    hr_team_id: Uuid,
+) -> AppResult<()> {
+    let board_id = Uuid::new_v4();
+    sqlx::query(
+        r#"
+        INSERT INTO boards (
+            id, organization_id, name, description, gamification_enabled,
+            category_id, visibility, default_item_type
+        )
+        VALUES ($1, $2, $3, $4, false, $5, 'restricted', 'candidate')
+        "#,
+    )
+    .bind(board_id)
+    .bind(org_id)
+    .bind("HR — Hiring & Onboarding")
+    .bind("Confidential candidate pipeline, new-hire onboarding checklists, and studio policies")
+    .bind(category_id)
+    .execute(&mut **tx)
+    .await?;
+
+    // Restrict HR board strictly to People & HR department (non-member admins cannot see it).
+    sqlx::query("INSERT INTO board_teams (board_id, organization_id, team_id) VALUES ($1, $2, $3)")
+        .bind(board_id)
+        .bind(org_id)
+        .bind(hr_team_id)
+        .execute(&mut **tx)
+        .await?;
+
+    for slug in ["candidate", "onboarding", "policy", "task"] {
+        sqlx::query(
+            "INSERT INTO board_item_types (board_id, organization_id, item_type_slug) VALUES ($1, $2, $3)",
+        )
+        .bind(board_id)
+        .bind(org_id)
+        .bind(slug)
+        .execute(&mut **tx)
+        .await?;
+    }
+
+    let col_defs = [
+        ("Applied", 0, false),
+        ("Screening", 1, false),
+        ("Interview", 2, false),
+        ("Offer", 3, false),
+        ("Hired", 4, true),
+    ];
+    let mut col_ids = Vec::with_capacity(col_defs.len());
+    for (name, pos, is_done) in col_defs {
+        let col_id = Uuid::new_v4();
+        sqlx::query(
+            r#"
+            INSERT INTO columns (id, board_id, organization_id, name, position, is_done_column)
+            VALUES ($1, $2, $3, $4, $5, $6)
+            "#,
+        )
+        .bind(col_id)
+        .bind(board_id)
+        .bind(org_id)
+        .bind(name)
+        .bind(pos)
+        .bind(is_done)
+        .execute(&mut **tx)
+        .await?;
+        col_ids.push((col_id, is_done));
+    }
+
+    // Per-board HR custom fields
+    let role_level_opts = vec![
+        "Mid".to_string(),
+        "Senior".to_string(),
+        "Staff".to_string(),
+        "Lead".to_string(),
+    ];
+    let emp_type_opts = vec![
+        "Full-time".to_string(),
+        "Contract".to_string(),
+        "Intern".to_string(),
+    ];
+
+    struct DemoCustomFieldSeed {
+        key: &'static str,
+        label: &'static str,
+        field_type: &'static str,
+        options: Vec<String>,
+        required: bool,
+        show_on_card: bool,
+        position: i32,
+    }
+
+    let custom_field_defs = [
+        DemoCustomFieldSeed {
+            key: "role_level",
+            label: "Role Level",
+            field_type: "select",
+            options: role_level_opts,
+            required: false,
+            show_on_card: true,
+            position: 0,
+        },
+        DemoCustomFieldSeed {
+            key: "employment_type",
+            label: "Employment Type",
+            field_type: "select",
+            options: emp_type_opts,
+            required: false,
+            show_on_card: true,
+            position: 1,
+        },
+        DemoCustomFieldSeed {
+            key: "target_start_date",
+            label: "Target Start Date",
+            field_type: "date",
+            options: Vec::new(),
+            required: false,
+            show_on_card: false,
+            position: 2,
+        },
+    ];
+
+    for def in custom_field_defs {
+        sqlx::query(
+            r#"
+            INSERT INTO board_custom_fields (
+                id, organization_id, board_id, field_key, label, field_type,
+                options, required, show_on_card, position
+            )
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+            "#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(org_id)
+        .bind(board_id)
+        .bind(def.key)
+        .bind(def.label)
+        .bind(def.field_type)
+        .bind(&def.options)
+        .bind(def.required)
+        .bind(def.show_on_card)
+        .bind(def.position)
+        .execute(&mut **tx)
+        .await?;
+    }
+
+    let today = Utc::now().date_naive();
+    let target_start_str = (today + Duration::days(14)).format("%Y-%m-%d").to_string();
+    let mut col_positions = [0i32; 5];
+
+    struct HrCardSeed<'a> {
+        col_idx: usize,
+        item_type: &'a str,
+        title: &'a str,
+        description: &'a str,
+        priority: &'a str,
+        contact: Option<&'a str>,
+        due_offset: i64,
+        assignee_user: Option<Uuid>,
+        custom_fields: serde_json::Value,
+    }
+
+    let hr_cards = [
+        HrCardSeed {
+            col_idx: 0,
+            item_type: "candidate",
+            title: "Morgan Chen — Senior Graphics Programmer",
+            description:
+                "Strong Vulkan & custom stylized foliage shader reel; referred by engine community.",
+            priority: "high",
+            contact: Some("morgan.chen@example.org"),
+            due_offset: 5,
+            assignee_user: Some(roster.hr_lead_id),
+            custom_fields: json!({
+                "role_level": "Senior",
+                "employment_type": "Full-time"
+            }),
+        },
+        HrCardSeed {
+            col_idx: 1,
+            item_type: "candidate",
+            title: "Priya Nair — Technical Sound Designer",
+            description: "FMOD adaptive weather audio portfolio; scheduling 30-min intro call.",
+            priority: "medium",
+            contact: Some("priya.nair@example.org"),
+            due_offset: 3,
+            assignee_user: Some(roster.hr_lead_id),
+            custom_fields: json!({
+                "role_level": "Mid",
+                "employment_type": "Contract"
+            }),
+        },
+        HrCardSeed {
+            col_idx: 2,
+            item_type: "candidate",
+            title: "Lucas Meyer — Gameplay Systems Engineer",
+            description:
+                "Completed technical pairing session; panel debrief scheduled with studio leads.",
+            priority: "high",
+            contact: Some("lucas.meyer@example.org"),
+            due_offset: 2,
+            assignee_user: Some(roster.hr_lead_id),
+            custom_fields: json!({
+                "role_level": "Senior",
+                "employment_type": "Full-time"
+            }),
+        },
+        HrCardSeed {
+            col_idx: 1,
+            item_type: "policy",
+            title: "2026 Remote Equipment Stipend Policy Refresh",
+            description:
+                "Update ergonomic desk & Steam Deck testing hardware reimbursement guidelines.",
+            priority: "low",
+            contact: None,
+            due_offset: 10,
+            assignee_user: Some(roster.owner_id),
+            custom_fields: json!({}),
+        },
+    ];
+
+    for card in hr_cards {
+        let (col_id, is_done) = col_ids[card.col_idx];
+        let pos = col_positions[card.col_idx];
+        col_positions[card.col_idx] += 1;
+
+        sqlx::query(
+            r#"
+            INSERT INTO items (
+                id, organization_id, board_id, column_id, assignee_user_id, assignee_team_id,
+                item_type, title, description, priority, deal_contact, due_date,
+                custom_fields, position, created_by, completed_at
+            )
+            VALUES (
+                $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15,
+                CASE WHEN $16 THEN now() - interval '1 day' ELSE NULL END
+            )
+            "#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(org_id)
+        .bind(board_id)
+        .bind(col_id)
+        .bind(card.assignee_user)
+        .bind(hr_team_id)
+        .bind(card.item_type)
+        .bind(card.title)
+        .bind(card.description)
+        .bind(card.priority)
+        .bind(card.contact)
+        .bind(today + Duration::days(card.due_offset))
+        .bind(&card.custom_fields)
+        .bind(pos)
+        .bind(roster.hr_lead_id)
+        .bind(is_done)
+        .execute(&mut **tx)
+        .await?;
+    }
+
+    // Parent Onboarding card with 3 linked subtasks (1 Hired/Done, 1 assigned to Elena, 1 unassigned in People & HR triage)
+    let onboarding_parent_id = Uuid::new_v4();
+    let offer_col_id = col_ids[3].0;
+    let offer_pos = col_positions[3];
+    col_positions[3] += 1;
+
+    sqlx::query(
+        r#"
+        INSERT INTO items (
+            id, organization_id, board_id, column_id, assignee_user_id, assignee_team_id,
+            item_type, title, description, priority, deal_contact, due_date,
+            custom_fields, position, created_by
+        )
+        VALUES ($1, $2, $3, $4, $5, $6, 'onboarding', $7, $8, 'high', $9, $10, $11, $12, $13)
+        "#,
+    )
+    .bind(onboarding_parent_id)
+    .bind(org_id)
+    .bind(board_id)
+    .bind(offer_col_id)
+    .bind(roster.hr_lead_id)
+    .bind(hr_team_id)
+    .bind("Onboard Alex Kim — Senior Environment Artist")
+    .bind(
+        "Coordinate signed offer packet, workstation provisioning, and week-1 studio orientation.",
+    )
+    .bind("alex.kim@example.org")
+    .bind(today + Duration::days(14))
+    .bind(json!({
+        "role_level": "Senior",
+        "employment_type": "Full-time",
+        "target_start_date": target_start_str
+    }))
+    .bind(offer_pos)
+    .bind(roster.hr_lead_id)
+    .execute(&mut **tx)
+    .await?;
+
+    struct HrSubtaskSeed<'a> {
+        col_idx: usize,
+        item_type: &'a str,
+        title: &'a str,
+        description: &'a str,
+        user_id: Option<Uuid>,
+        due_offset: i64,
+    }
+
+    let sink = InAppDbSink;
+    let hr_subtasks = [
+        HrSubtaskSeed {
+            col_idx: 4, // Hired (Done)
+            item_type: "task",
+            title: "Verify countersigned offer letter & studio NDA",
+            description: "Archive signed PDF in confidential HR folder.",
+            user_id: Some(roster.hr_lead_id),
+            due_offset: -1,
+        },
+        HrSubtaskSeed {
+            col_idx: 3, // Offer
+            item_type: "onboarding",
+            title: "Provision workstation & engine repo credentials",
+            description: "Coordinate laptop shipping and SSH/Git access prior to start date.",
+            user_id: None, // Unassigned in People & HR team -> shows up in HR Team Triage!
+            due_offset: 7,
+        },
+        HrSubtaskSeed {
+            col_idx: 2, // Interview/prep
+            item_type: "onboarding",
+            title: "Schedule week-1 studio orientation & art buddy intro",
+            description: "Book calendar sessions with Elena and Devon for day-1 welcome.",
+            user_id: Some(roster.hr_lead_id),
+            due_offset: 10,
+        },
+    ];
+
+    for sub in hr_subtasks {
+        let (sub_col_id, sub_is_done) = col_ids[sub.col_idx];
+        let sub_pos = col_positions[sub.col_idx];
+        col_positions[sub.col_idx] += 1;
+        let sub_id = Uuid::new_v4();
+
+        sqlx::query(
+            r#"
+            INSERT INTO items (
+                id, organization_id, board_id, column_id, parent_item_id,
+                assignee_user_id, assignee_team_id, item_type, title, description,
+                priority, due_date, position, created_by, completed_at
+            )
+            VALUES (
+                $1, $2, $3, $4, $5, $6, $7, $8, $9, $10,
+                'medium', $11, $12, $13,
+                CASE WHEN $14 THEN now() - interval '1 day' ELSE NULL END
+            )
+            "#,
+        )
+        .bind(sub_id)
+        .bind(org_id)
+        .bind(board_id)
+        .bind(sub_col_id)
+        .bind(onboarding_parent_id)
+        .bind(sub.user_id)
+        .bind(hr_team_id)
+        .bind(sub.item_type)
+        .bind(sub.title)
+        .bind(sub.description)
+        .bind(today + Duration::days(sub.due_offset))
+        .bind(sub_pos)
+        .bind(roster.hr_lead_id)
+        .bind(sub_is_done)
+        .execute(&mut **tx)
+        .await?;
+
+        if sub.user_id.is_none() {
+            handle_assignment_transition_tx(
+                tx,
+                &sink,
+                AssignmentTransition {
+                    organization_id: org_id,
+                    board_id,
+                    item_id: sub_id,
+                    item_title: sub.title,
+                    actor_user_id: roster.hr_lead_id,
+                    actor_display_name: "Elena Vance (HR Lead)",
+                    prev_team_id: None,
+                    prev_user_id: None,
+                    next_team_id: Some(hr_team_id),
+                    next_user_id: None,
+                },
+            )
+            .await?;
+        }
     }
 
     Ok(())

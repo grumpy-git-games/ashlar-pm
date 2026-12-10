@@ -17,6 +17,7 @@ import { KanbanColumn } from './KanbanColumn';
 
 interface BoardViewProps {
   boardState: BoardStateResponse;
+  allBoardItems: Item[];
   memberNameById: Map<string, string>;
   teamNameById: Map<string, string>;
   onMoveItem: (
@@ -30,6 +31,7 @@ interface BoardViewProps {
 
 export function BoardView({
   boardState,
+  allBoardItems,
   memberNameById,
   teamNameById,
   onMoveItem,
@@ -45,6 +47,11 @@ export function BoardView({
     useSensor(KeyboardSensor, {
       coordinateGetter: sortableKeyboardCoordinates,
     })
+  );
+
+  const itemTitleById = useMemo(
+    () => new Map(allBoardItems.map((i) => [i.id, i.title])),
+    [allBoardItems]
   );
 
   const itemsByColumn = useMemo(() => {
@@ -129,6 +136,9 @@ export function BoardView({
               key={column.id}
               column={column}
               items={itemsByColumn.get(column.id) ?? []}
+              itemTypes={boardState.item_types ?? []}
+              customFields={boardState.custom_fields ?? []}
+              itemTitleById={itemTitleById}
               memberNameById={memberNameById}
               teamNameById={teamNameById}
               onAddCard={onAddCard}
@@ -142,6 +152,13 @@ export function BoardView({
         {activeItem ? (
           <KanbanCard
             item={activeItem}
+            itemTypes={boardState.item_types ?? []}
+            customFields={boardState.custom_fields ?? []}
+            parentTitle={
+              activeItem.parent_item_id
+                ? itemTitleById.get(activeItem.parent_item_id)
+                : undefined
+            }
             assigneeName={
               activeItem.assignee_user_id
                 ? memberNameById.get(activeItem.assignee_user_id)

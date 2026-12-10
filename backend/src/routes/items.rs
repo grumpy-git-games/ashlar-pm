@@ -1,31 +1,40 @@
+use std::collections::{HashSet, VecDeque};
+
 use axum::{
     extract::{Path, State},
     http::StatusCode,
     Json,
 };
-use serde::Deserialize;
+use chrono::{DateTime, NaiveDate, Utc};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use sqlx::{FromRow, Postgres, Transaction};
 use uuid::Uuid;
 
 use crate::{
     auth::{ensure_board_access, AuthUser},
     error::{AppError, AppResult},
-    models::{FeedbackEntry, Item},
+    models::{deserialize_double_option, BoardCustomField, FeedbackEntry, Item},
     notifications::{
         handle_assignment_transition_tx, mark_team_unassigned_notifications_read_tx,
         AssignmentTransition,
     },
-    routes::sprints::recalculate_active_sprint_snapshot,
+    routes::{
+        custom_fields::validate_custom_fields, item_types::validate_board_item_type_tx,
+        sprints::recalculate_active_sprint_snapshot,
+    },
     AppState,
 };
 
-const VALID_ITEM_TYPES: &[&str] = &["task", "bug", "deal"];
 const VALID_PRIORITIES: &[&str] = &["low", "medium", "high", "critical"];
 const VALID_SEVERITIES: &[&str] = &["cosmetic", "minor", "major", "blocker"];
+pub const MAX_SUBTASK_DEPTH: usize = 3;
 
 #[derive(Deserialize)]
 pub struct CreateItemRequest {
     pub column_id: Option<Uuid>,
     pub sprint_id: Option<Uuid>,
+    pub parent_item_id: Option<Uuid>,
     pub assignee_user_id: Option<Uuid>,
     pub assignee_team_id: Option<Uuid>,
     pub item_type: Option<String>,
@@ -37,22 +46,69 @@ pub struct CreateItemRequest {
     pub story_points: Option<i32>,
     pub deal_value_cents: Option<i64>,
     pub deal_contact: Option<String>,
+    pub due_date: Option<NaiveDate>,
+    pub custom_fields: Option<Value>,
 }
 
 #[derive(Deserialize)]
 pub struct UpdateItemRequest {
+    #[serde(default, deserialize_with = "deserialize_double_option")]
     pub sprint_id: Option<Option<Uuid>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    pub parent_item_id: Option<Option<Uuid>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
     pub assignee_user_id: Option<Option<Uuid>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
     pub assignee_team_id: Option<Option<Uuid>>,
     pub item_type: Option<String>,
     pub title: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
     pub description: Option<Option<String>>,
     pub priority: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
     pub severity: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
     pub build_version: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
     pub story_points: Option<Option<i32>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
     pub deal_value_cents: Option<Option<i64>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
     pub deal_contact: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    pub due_date: Option<Option<NaiveDate>>,
+    pub custom_fields: Option<Value>,
+}
+
+#[derive(Debug, Clone, Serialize, FromRow)]
+pub struct SubtaskItem {
+    pub id: Uuid,
+    pub organization_id: Uuid,
+    pub board_id: Uuid,
+    pub column_id: Uuid,
+    pub column_name: String,
+    pub is_done_column: bool,
+    pub parent_item_id: Option<Uuid>,
+    pub assignee_user_id: Option<Uuid>,
+    pub assignee_display_name: Option<String>,
+    pub assignee_team_id: Option<Uuid>,
+    pub assignee_team_name: Option<String>,
+    pub item_type: String,
+    pub title: String,
+    pub priority: String,
+    pub due_date: Option<NaiveDate>,
+    pub position: i32,
+    pub completed_at: Option<DateTime<Utc>>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SubtasksResponse {
+    pub parent_item_id: Uuid,
+    pub subtask_total: i64,
+    pub subtask_done: i64,
+    pub subtasks: Vec<SubtaskItem>,
 }
 
 #[derive(Deserialize)]
@@ -72,6 +128,149 @@ fn validate_enum<'a>(val: &'a str, allowed: &[&str], field: &str) -> AppResult<&
     }
 }
 
+async fn load_board_custom_fields_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    organization_id: Uuid,
+    board_id: Uuid,
+) -> AppResult<Vec<BoardCustomField>> {
+    let defs = sqlx::query_as::<_, BoardCustomField>(
+        r#"
+        SELECT
+            id, organization_id, board_id, field_key, label, field_type,
+            options, required, show_on_card, position, created_at
+        FROM board_custom_fields
+        WHERE board_id = $1 AND organization_id = $2
+        ORDER BY position ASC, created_at ASC
+        "#,
+    )
+    .bind(board_id)
+    .bind(organization_id)
+    .fetch_all(&mut **tx)
+    .await?;
+    Ok(defs)
+}
+
+/// Validates `parent_item_id` for linked subtasks:
+/// - Parent must belong to the same `organization_id` and `board_id`.
+/// - Rejects self-parenting and cycles (ancestor walk).
+/// - Enforces max nesting depth of 3 levels (root=1, child=2, grandchild=3),
+///   accounting for any existing descendants beneath `current_item_id` when reparenting.
+async fn validate_parent_item_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    organization_id: Uuid,
+    board_id: Uuid,
+    current_item_id: Option<Uuid>,
+    parent_item_id: Uuid,
+) -> AppResult<()> {
+    if current_item_id == Some(parent_item_id) {
+        return Err(AppError::BadRequest(
+            "an item cannot be its own parent".to_string(),
+        ));
+    }
+
+    // Verify immediate parent belongs to the same org and board.
+    let parent_row: Option<(Uuid, Option<Uuid>)> = sqlx::query_as(
+        "SELECT board_id, parent_item_id FROM items WHERE id = $1 AND organization_id = $2",
+    )
+    .bind(parent_item_id)
+    .bind(organization_id)
+    .fetch_optional(&mut **tx)
+    .await?;
+
+    let Some((parent_board_id, mut cursor)) = parent_row else {
+        return Err(AppError::BadRequest(
+            "parent_item_id does not belong to this board".to_string(),
+        ));
+    };
+
+    if parent_board_id != board_id {
+        return Err(AppError::BadRequest(
+            "parent_item_id must belong to the same board".to_string(),
+        ));
+    }
+
+    // Walk ancestors of parent_item_id.
+    // parent_depth = 1 if parent has no parent (root), 2 if parent has a parent, etc.
+    let mut visited = HashSet::new();
+    visited.insert(parent_item_id);
+    let mut parent_depth: usize = 1;
+
+    while let Some(anc_id) = cursor {
+        if current_item_id == Some(anc_id) {
+            return Err(AppError::BadRequest(
+                "circular parent_item_id relationship is not allowed".to_string(),
+            ));
+        }
+        if !visited.insert(anc_id) {
+            return Err(AppError::BadRequest(
+                "circular parent_item_id relationship detected".to_string(),
+            ));
+        }
+        parent_depth += 1;
+        if parent_depth >= MAX_SUBTASK_DEPTH {
+            return Err(AppError::BadRequest(format!(
+                "subtask nesting depth cannot exceed {MAX_SUBTASK_DEPTH} levels"
+            )));
+        }
+
+        let next_parent: Option<Option<Uuid>> = sqlx::query_scalar(
+            "SELECT parent_item_id FROM items WHERE id = $1 AND organization_id = $2",
+        )
+        .bind(anc_id)
+        .bind(organization_id)
+        .fetch_optional(&mut **tx)
+        .await?;
+
+        cursor = next_parent.flatten();
+    }
+
+    // If reparenting an existing item that already has descendants, compute subtree height below it.
+    let mut descendant_height: usize = 0;
+    if let Some(cur_id) = current_item_id {
+        let mut queue: VecDeque<(Uuid, usize)> = VecDeque::new();
+        queue.push_back((cur_id, 0));
+        let mut seen_desc = HashSet::new();
+        seen_desc.insert(cur_id);
+
+        while let Some((node_id, rel_depth)) = queue.pop_front() {
+            let children: Vec<Uuid> = sqlx::query_scalar(
+                "SELECT id FROM items WHERE parent_item_id = $1 AND organization_id = $2 AND board_id = $3",
+            )
+            .bind(node_id)
+            .bind(organization_id)
+            .bind(board_id)
+            .fetch_all(&mut **tx)
+            .await?;
+
+            for child_id in children {
+                if child_id == parent_item_id {
+                    return Err(AppError::BadRequest(
+                        "circular parent_item_id relationship is not allowed".to_string(),
+                    ));
+                }
+                if seen_desc.insert(child_id) {
+                    let next_depth = rel_depth + 1;
+                    descendant_height = descendant_height.max(next_depth);
+                    if parent_depth + 1 + descendant_height > MAX_SUBTASK_DEPTH {
+                        return Err(AppError::BadRequest(format!(
+                            "subtask nesting depth cannot exceed {MAX_SUBTASK_DEPTH} levels"
+                        )));
+                    }
+                    queue.push_back((child_id, next_depth));
+                }
+            }
+        }
+    }
+
+    if parent_depth + 1 + descendant_height > MAX_SUBTASK_DEPTH {
+        return Err(AppError::BadRequest(format!(
+            "subtask nesting depth cannot exceed {MAX_SUBTASK_DEPTH} levels"
+        )));
+    }
+
+    Ok(())
+}
+
 pub async fn create_item(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -82,9 +281,6 @@ pub async fn create_item(
     if title.is_empty() {
         return Err(AppError::BadRequest("item title is required".to_string()));
     }
-
-    let item_type = payload.item_type.as_deref().unwrap_or("task");
-    validate_enum(item_type, VALID_ITEM_TYPES, "item_type")?;
 
     let priority = payload.priority.as_deref().unwrap_or("medium");
     validate_enum(priority, VALID_PRIORITIES, "priority")?;
@@ -139,6 +335,34 @@ pub async fn create_item(
     let mut tx = state.db.begin().await?;
 
     ensure_board_access(&mut *tx, &auth, board_id).await?;
+
+    let item_type = match payload
+        .item_type
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(t) => t.to_string(),
+        None => {
+            let board_default: Option<String> = sqlx::query_scalar(
+                "SELECT default_item_type FROM boards WHERE id = $1 AND organization_id = $2",
+            )
+            .bind(board_id)
+            .bind(auth.organization_id)
+            .fetch_one(&mut *tx)
+            .await?;
+            board_default.unwrap_or_else(|| "task".to_string())
+        }
+    };
+    validate_board_item_type_tx(&mut tx, auth.organization_id, board_id, &item_type).await?;
+
+    if let Some(parent_id) = payload.parent_item_id {
+        validate_parent_item_tx(&mut tx, auth.organization_id, board_id, None, parent_id).await?;
+    }
+
+    let field_defs = load_board_custom_fields_tx(&mut tx, auth.organization_id, board_id).await?;
+    let incoming_cf = payload.custom_fields.unwrap_or_else(|| json!({}));
+    let validated_custom_fields = validate_custom_fields(&field_defs, None, &incoming_cf)?;
 
     if let Some(sprint_id) = payload.sprint_id {
         let sprint_ok: bool = sqlx::query_scalar(
@@ -231,22 +455,24 @@ pub async fn create_item(
     let item = sqlx::query_as::<_, Item>(
         r#"
         INSERT INTO items (
-            id, organization_id, board_id, column_id, sprint_id,
+            id, organization_id, board_id, column_id, sprint_id, parent_item_id,
             assignee_user_id, assignee_team_id, item_type, title,
             description, priority, severity, build_version, story_points,
-            deal_value_cents, deal_contact, position, created_by, completed_at
+            deal_value_cents, deal_contact, due_date, custom_fields,
+            position, created_by, completed_at
         )
         VALUES (
-            $1, $2, $3, $4, $5, $6, $7, $8, $9,
-            $10, $11, $12, $13, $14,
-            $15, $16, $17, $18,
-            CASE WHEN $19 THEN now() ELSE NULL END
+            $1, $2, $3, $4, $5, $6, $7, $8, $9, $10,
+            $11, $12, $13, $14, $15,
+            $16, $17, $18, $19,
+            $20, $21,
+            CASE WHEN $22 THEN now() ELSE NULL END
         )
         RETURNING
-            id, organization_id, board_id, column_id, sprint_id,
+            id, organization_id, board_id, column_id, sprint_id, parent_item_id,
             assignee_user_id, assignee_team_id, item_type, title,
             description, priority, severity, build_version, story_points,
-            deal_value_cents, deal_contact, position, feedback_count,
+            deal_value_cents, deal_contact, due_date, custom_fields, position, feedback_count,
             created_by, completed_at, archived_at, created_at, updated_at
         "#,
     )
@@ -255,9 +481,10 @@ pub async fn create_item(
     .bind(board_id)
     .bind(column_id)
     .bind(payload.sprint_id)
+    .bind(payload.parent_item_id)
     .bind(payload.assignee_user_id)
     .bind(payload.assignee_team_id)
-    .bind(item_type)
+    .bind(&item_type)
     .bind(&title)
     .bind(&description)
     .bind(priority)
@@ -266,6 +493,8 @@ pub async fn create_item(
     .bind(payload.story_points)
     .bind(payload.deal_value_cents)
     .bind(&deal_contact)
+    .bind(payload.due_date)
+    .bind(&validated_custom_fields)
     .bind(next_position)
     .bind(auth.user_id)
     .bind(col_is_done)
@@ -310,10 +539,10 @@ pub async fn update_item(
     let existing = sqlx::query_as::<_, Item>(
         r#"
         SELECT
-            id, organization_id, board_id, column_id, sprint_id,
+            id, organization_id, board_id, column_id, sprint_id, parent_item_id,
             assignee_user_id, assignee_team_id, item_type, title,
             description, priority, severity, build_version, story_points,
-            deal_value_cents, deal_contact, position, feedback_count,
+            deal_value_cents, deal_contact, due_date, custom_fields, position, feedback_count,
             created_by, completed_at, archived_at, created_at, updated_at
         FROM items
         WHERE id = $1 AND organization_id = $2
@@ -344,8 +573,44 @@ pub async fn update_item(
     };
 
     let next_item_type = match payload.item_type {
-        Some(t) => validate_enum(t.trim(), VALID_ITEM_TYPES, "item_type")?.to_string(),
+        Some(t) => {
+            let trimmed = t.trim().to_string();
+            validate_board_item_type_tx(&mut tx, auth.organization_id, existing.board_id, &trimmed)
+                .await?;
+            trimmed
+        }
         None => existing.item_type,
+    };
+
+    let next_parent_item_id = match payload.parent_item_id {
+        Some(Some(parent_id)) => {
+            validate_parent_item_tx(
+                &mut tx,
+                auth.organization_id,
+                existing.board_id,
+                Some(existing.id),
+                parent_id,
+            )
+            .await?;
+            Some(parent_id)
+        }
+        Some(None) => None,
+        None => existing.parent_item_id,
+    };
+
+    let next_due_date = match payload.due_date {
+        Some(opt) => opt,
+        None => existing.due_date,
+    };
+
+    let next_custom_fields = match payload.custom_fields {
+        Some(incoming_cf) => {
+            let field_defs =
+                load_board_custom_fields_tx(&mut tx, auth.organization_id, existing.board_id)
+                    .await?;
+            validate_custom_fields(&field_defs, Some(&existing.custom_fields), &incoming_cf)?
+        }
+        None => existing.custom_fields,
     };
 
     let next_priority = match payload.priority {
@@ -480,28 +745,32 @@ pub async fn update_item(
         UPDATE items
         SET
             sprint_id = $1,
-            assignee_user_id = $2,
-            assignee_team_id = $3,
-            item_type = $4,
-            title = $5,
-            description = $6,
-            priority = $7,
-            severity = $8,
-            build_version = $9,
-            story_points = $10,
-            deal_value_cents = $11,
-            deal_contact = $12,
+            parent_item_id = $2,
+            assignee_user_id = $3,
+            assignee_team_id = $4,
+            item_type = $5,
+            title = $6,
+            description = $7,
+            priority = $8,
+            severity = $9,
+            build_version = $10,
+            story_points = $11,
+            deal_value_cents = $12,
+            deal_contact = $13,
+            due_date = $14,
+            custom_fields = $15,
             updated_at = now()
-        WHERE id = $13 AND organization_id = $14
+        WHERE id = $16 AND organization_id = $17
         RETURNING
-            id, organization_id, board_id, column_id, sprint_id,
+            id, organization_id, board_id, column_id, sprint_id, parent_item_id,
             assignee_user_id, assignee_team_id, item_type, title,
             description, priority, severity, build_version, story_points,
-            deal_value_cents, deal_contact, position, feedback_count,
+            deal_value_cents, deal_contact, due_date, custom_fields, position, feedback_count,
             created_by, completed_at, archived_at, created_at, updated_at
         "#,
     )
     .bind(next_sprint_id)
+    .bind(next_parent_item_id)
     .bind(next_assignee_user_id)
     .bind(next_assignee_team_id)
     .bind(&next_item_type)
@@ -513,6 +782,8 @@ pub async fn update_item(
     .bind(next_story_points)
     .bind(next_deal_value_cents)
     .bind(&next_deal_contact)
+    .bind(next_due_date)
+    .bind(&next_custom_fields)
     .bind(item_id)
     .bind(auth.organization_id)
     .fetch_one(&mut *tx)
@@ -570,10 +841,10 @@ pub async fn move_item(
     let item = sqlx::query_as::<_, Item>(
         r#"
         SELECT
-            id, organization_id, board_id, column_id, sprint_id,
+            id, organization_id, board_id, column_id, sprint_id, parent_item_id,
             assignee_user_id, assignee_team_id, item_type, title,
             description, priority, severity, build_version, story_points,
-            deal_value_cents, deal_contact, position, feedback_count,
+            deal_value_cents, deal_contact, due_date, custom_fields, position, feedback_count,
             created_by, completed_at, archived_at, created_at, updated_at
         FROM items
         WHERE id = $1 AND organization_id = $2
@@ -798,10 +1069,10 @@ pub async fn move_item(
     let moved = sqlx::query_as::<_, Item>(
         r#"
         SELECT
-            id, organization_id, board_id, column_id, sprint_id,
+            id, organization_id, board_id, column_id, sprint_id, parent_item_id,
             assignee_user_id, assignee_team_id, item_type, title,
             description, priority, severity, build_version, story_points,
-            deal_value_cents, deal_contact, position, feedback_count,
+            deal_value_cents, deal_contact, due_date, custom_fields, position, feedback_count,
             created_by, completed_at, archived_at, created_at, updated_at
         FROM items
         WHERE id = $1 AND organization_id = $2
@@ -852,6 +1123,73 @@ pub async fn list_item_feedback(
     Ok(Json(entries))
 }
 
+pub async fn list_item_subtasks(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(item_id): Path<Uuid>,
+) -> AppResult<Json<SubtasksResponse>> {
+    let board_id: Option<Uuid> =
+        sqlx::query_scalar("SELECT board_id FROM items WHERE id = $1 AND organization_id = $2")
+            .bind(item_id)
+            .bind(auth.organization_id)
+            .fetch_optional(&state.db)
+            .await?;
+
+    let board_id = board_id.ok_or_else(|| AppError::NotFound("item not found".to_string()))?;
+    ensure_board_access(&state.db, &auth, board_id)
+        .await
+        .map_err(|_| AppError::NotFound("item not found".to_string()))?;
+
+    let subtasks = sqlx::query_as::<_, SubtaskItem>(
+        r#"
+        SELECT
+            i.id,
+            i.organization_id,
+            i.board_id,
+            i.column_id,
+            c.name AS column_name,
+            c.is_done_column,
+            i.parent_item_id,
+            i.assignee_user_id,
+            u.display_name AS assignee_display_name,
+            i.assignee_team_id,
+            t.name AS assignee_team_name,
+            i.item_type,
+            i.title,
+            i.priority,
+            i.due_date,
+            i.position,
+            i.completed_at,
+            i.created_at,
+            i.updated_at
+        FROM items i
+        INNER JOIN columns c ON c.id = i.column_id AND c.organization_id = i.organization_id
+        LEFT JOIN users u ON u.id = i.assignee_user_id
+        LEFT JOIN teams t ON t.id = i.assignee_team_id AND t.organization_id = i.organization_id
+        WHERE i.parent_item_id = $1
+          AND i.organization_id = $2
+          AND i.board_id = $3
+          AND i.archived_at IS NULL
+        ORDER BY c.is_done_column ASC, c.position ASC, i.position ASC, i.created_at ASC
+        "#,
+    )
+    .bind(item_id)
+    .bind(auth.organization_id)
+    .bind(board_id)
+    .fetch_all(&state.db)
+    .await?;
+
+    let subtask_total = subtasks.len() as i64;
+    let subtask_done = subtasks.iter().filter(|s| s.is_done_column).count() as i64;
+
+    Ok(Json(SubtasksResponse {
+        parent_item_id: item_id,
+        subtask_total,
+        subtask_done,
+        subtasks,
+    }))
+}
+
 pub async fn archive_item(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -877,10 +1215,10 @@ pub async fn archive_item(
         SET archived_at = COALESCE(archived_at, now()), updated_at = now()
         WHERE id = $1 AND organization_id = $2
         RETURNING
-            id, organization_id, board_id, column_id, sprint_id,
+            id, organization_id, board_id, column_id, sprint_id, parent_item_id,
             assignee_user_id, assignee_team_id, item_type, title,
             description, priority, severity, build_version, story_points,
-            deal_value_cents, deal_contact, position, feedback_count,
+            deal_value_cents, deal_contact, due_date, custom_fields, position, feedback_count,
             created_by, completed_at, archived_at, created_at, updated_at
         "#,
     )
@@ -928,10 +1266,10 @@ pub async fn restore_item(
         SET archived_at = NULL, updated_at = now()
         WHERE id = $1 AND organization_id = $2
         RETURNING
-            id, organization_id, board_id, column_id, sprint_id,
+            id, organization_id, board_id, column_id, sprint_id, parent_item_id,
             assignee_user_id, assignee_team_id, item_type, title,
             description, priority, severity, build_version, story_points,
-            deal_value_cents, deal_contact, position, feedback_count,
+            deal_value_cents, deal_contact, due_date, custom_fields, position, feedback_count,
             created_by, completed_at, archived_at, created_at, updated_at
         "#,
     )

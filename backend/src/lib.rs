@@ -126,7 +126,7 @@ pub fn build_router_with_static(state: AppState, static_dir: Option<&Path>) -> R
         .route("/teams/{id}/members", post(routes::teams::add_team_member))
         .route(
             "/teams/{id}/members/{user_id}",
-            delete(routes::teams::remove_team_member),
+            patch(routes::teams::update_team_member).delete(routes::teams::remove_team_member),
         )
         .route("/teams/{id}/triage", get(routes::teams::list_team_triage))
         .route(
@@ -147,6 +147,25 @@ pub fn build_router_with_static(state: AppState, static_dir: Option<&Path>) -> R
             post(routes::notifications::mark_notification_read),
         )
         .route(
+            "/board-categories",
+            get(routes::board_categories::list_board_categories)
+                .post(routes::board_categories::create_board_category),
+        )
+        .route(
+            "/board-categories/{id}",
+            patch(routes::board_categories::update_board_category)
+                .delete(routes::board_categories::delete_board_category),
+        )
+        .route(
+            "/item-types",
+            get(routes::item_types::list_item_types).post(routes::item_types::create_item_type),
+        )
+        .route(
+            "/item-types/{id}",
+            patch(routes::item_types::update_item_type)
+                .delete(routes::item_types::delete_item_type),
+        )
+        .route(
             "/boards",
             get(routes::boards::list_boards).post(routes::boards::create_board),
         )
@@ -155,6 +174,16 @@ pub fn build_router_with_static(state: AppState, static_dir: Option<&Path>) -> R
         .route(
             "/boards/{id}/release-notes",
             get(routes::boards::get_release_notes),
+        )
+        .route(
+            "/boards/{id}/custom-fields",
+            get(routes::custom_fields::list_board_custom_fields)
+                .post(routes::custom_fields::create_board_custom_field),
+        )
+        .route(
+            "/custom-fields/{id}",
+            patch(routes::custom_fields::update_custom_field)
+                .delete(routes::custom_fields::delete_custom_field),
         )
         .route("/boards/{id}/columns", post(routes::columns::create_column))
         .route(
@@ -173,6 +202,10 @@ pub fn build_router_with_static(state: AppState, static_dir: Option<&Path>) -> R
         .route(
             "/items/{id}/feedback",
             get(routes::items::list_item_feedback),
+        )
+        .route(
+            "/items/{id}/subtasks",
+            get(routes::items::list_item_subtasks),
         )
         .route(
             "/items/{id}/comments",

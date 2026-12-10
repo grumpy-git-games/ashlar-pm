@@ -1,11 +1,14 @@
 pub mod auth;
+pub mod board_categories;
 pub mod boards;
 pub mod columns;
 pub mod comments;
+pub mod custom_fields;
 pub mod demo;
 pub mod feedback;
 pub mod health;
 pub mod intake;
+pub mod item_types;
 pub mod items;
 pub mod notifications;
 pub mod orgs;

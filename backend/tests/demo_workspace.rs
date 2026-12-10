@@ -185,7 +185,7 @@ async fn demo_seed_idempotent_and_isolated_from_other_organizations() {
     assert_eq!(login_body["organization"]["name"], DEMO_ORG_NAME);
     assert_eq!(login_body["demo_mode"], true);
 
-    // Exactly 2 demo boards seeded (idempotency verified)
+    // Exactly 3 demo boards seeded (Game Dev, BizDev, HR — idempotency verified)
     let (boards_st, _, boards) = send_json(
         &app,
         Method::GET,
@@ -196,7 +196,7 @@ async fn demo_seed_idempotent_and_isolated_from_other_organizations() {
     .await;
     assert_eq!(boards_st, StatusCode::OK);
     let boards_arr = boards.as_array().unwrap();
-    assert_eq!(boards_arr.len(), 2);
+    assert_eq!(boards_arr.len(), 3);
 
     let gamedev = boards_arr
         .iter()
@@ -210,7 +210,14 @@ async fn demo_seed_idempotent_and_isolated_from_other_organizations() {
         .expect("Biz Dev demo board");
     assert_eq!(bizdev["gamification_enabled"], false);
 
-    // Verify Game Dev board items, feedback queue, active sprint, and 7 days of snapshots
+    let hr_board = boards_arr
+        .iter()
+        .find(|b| b["name"] == "HR — Hiring & Onboarding")
+        .expect("HR demo board");
+    assert_eq!(hr_board["visibility"], "restricted");
+
+    // Verify Game Dev board items (11 sprint items + 1 milestone parent + 3 subtasks = 15),
+    // feedback queue, active sprint, and 7 days of snapshots
     let gamedev_id = gamedev["id"].as_str().unwrap();
     let (_, _, gamedev_state) = send_json(
         &app,
@@ -220,7 +227,7 @@ async fn demo_seed_idempotent_and_isolated_from_other_organizations() {
         None,
     )
     .await;
-    assert_eq!(gamedev_state["items"].as_array().unwrap().len(), 11);
+    assert_eq!(gamedev_state["items"].as_array().unwrap().len(), 15);
     assert_eq!(gamedev_state["untriaged_feedback_count"], 5);
 
     let (_, _, sprints) = send_json(
@@ -248,7 +255,7 @@ async fn demo_seed_idempotent_and_isolated_from_other_organizations() {
         .count();
     assert_eq!(recorded_days, 7);
 
-    // Verify 4 demo members spanning owner, admin, and member roles
+    // Verify 5 demo members spanning owner, admin, and member roles (including HR Lead)
     let (members_st, _, demo_members) = send_json(
         &app,
         Method::GET,
@@ -259,17 +266,17 @@ async fn demo_seed_idempotent_and_isolated_from_other_organizations() {
     .await;
     assert_eq!(members_st, StatusCode::OK);
     let members_arr = demo_members.as_array().unwrap();
-    assert_eq!(members_arr.len(), 4);
+    assert_eq!(members_arr.len(), 5);
     assert!(members_arr.iter().any(|m| m["role"] == "owner"));
     assert!(members_arr.iter().any(|m| m["role"] == "admin"));
     assert!(members_arr.iter().any(|m| m["role"] == "member"));
 
-    // Verify 3 sample demo teams (Gameplay Engineering, Art & Audio, Production & BizDev)
+    // Verify 4 sample demo teams (Gameplay Engineering, Art & Audio, Production & BizDev, People & HR)
     let (teams_st, _, demo_teams) =
         send_json(&app, Method::GET, "/api/v1/teams", Some(&demo_cookie), None).await;
     assert_eq!(teams_st, StatusCode::OK);
     let teams_arr = demo_teams.as_array().unwrap();
-    assert_eq!(teams_arr.len(), 3);
+    assert_eq!(teams_arr.len(), 4);
     assert!(teams_arr
         .iter()
         .all(|t| t["members"].as_array().unwrap().len() >= 2 && t["leader_user_id"].is_string()));
@@ -471,9 +478,9 @@ async fn demo_reset_enforces_flag_and_user_guard_and_only_resets_demo_org() {
     .await;
     assert_eq!(reset_ok, StatusCode::OK);
     assert_eq!(reset_body["status"], "reset");
-    assert_eq!(reset_body["boards_seeded"], 2);
+    assert_eq!(reset_body["boards_seeded"], 3);
 
-    // Scratch board is gone and canonical 2 boards remain
+    // Scratch board is gone and canonical 3 boards remain
     let (_, _, demo_boards) = send_json(
         &app_enabled,
         Method::GET,
@@ -482,7 +489,7 @@ async fn demo_reset_enforces_flag_and_user_guard_and_only_resets_demo_org() {
         None,
     )
     .await;
-    assert_eq!(demo_boards.as_array().unwrap().len(), 2);
+    assert_eq!(demo_boards.as_array().unwrap().len(), 3);
 
     // Normal org's board and card are completely untouched
     let (normal_st, _, normal_state) = send_json(
@@ -529,7 +536,7 @@ async fn demo_perspective_switching_and_board_team_access_scoping() {
     let demo_cookie = demo_cookie.unwrap();
     let owner_id = login_body["user"]["id"].as_str().unwrap().to_string();
 
-    // Owner sees both boards; capture BizDev board ID
+    // Owner sees all 3 boards; capture BizDev & HR board IDs
     let (_, _, owner_boards) = send_json(
         &app_enabled,
         Method::GET,
@@ -538,7 +545,7 @@ async fn demo_perspective_switching_and_board_team_access_scoping() {
         None,
     )
     .await;
-    assert_eq!(owner_boards.as_array().unwrap().len(), 2);
+    assert_eq!(owner_boards.as_array().unwrap().len(), 3);
     let bizdev_id = owner_boards
         .as_array()
         .unwrap()

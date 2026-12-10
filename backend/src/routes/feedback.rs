@@ -11,11 +11,11 @@ use crate::{
     error::{AppError, AppResult},
     models::{FeedbackEntry, Item},
     notifications::{handle_assignment_transition_tx, AssignmentTransition},
+    routes::item_types::validate_board_item_type_tx,
     AppState,
 };
 
 const VALID_FEEDBACK_STATUSES: &[&str] = &["untriaged", "linked", "dismissed"];
-const VALID_ITEM_TYPES: &[&str] = &["task", "bug", "deal"];
 const VALID_PRIORITIES: &[&str] = &["low", "medium", "high", "critical"];
 const VALID_SEVERITIES: &[&str] = &["cosmetic", "minor", "major", "blocker"];
 
@@ -200,8 +200,12 @@ pub async fn promote_feedback(
         build_version: None,
     });
 
-    let item_type = payload.item_type.as_deref().unwrap_or("bug");
-    validate_enum(item_type, VALID_ITEM_TYPES, "item_type")?;
+    let item_type = payload
+        .item_type
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("bug");
 
     let priority = payload.priority.as_deref().unwrap_or("medium");
     validate_enum(priority, VALID_PRIORITIES, "priority")?;
@@ -244,6 +248,8 @@ pub async fn promote_feedback(
     ensure_board_access(&mut *tx, &auth, entry.board_id)
         .await
         .map_err(|_| AppError::NotFound("feedback entry not found".to_string()))?;
+
+    validate_board_item_type_tx(&mut tx, auth.organization_id, entry.board_id, item_type).await?;
 
     if entry.status == "linked" && entry.linked_item_id.is_some() {
         return Err(AppError::Conflict(
@@ -352,10 +358,10 @@ pub async fn promote_feedback(
             CASE WHEN $15 THEN now() ELSE NULL END
         )
         RETURNING
-            id, organization_id, board_id, column_id, sprint_id,
+            id, organization_id, board_id, column_id, sprint_id, parent_item_id,
             assignee_user_id, assignee_team_id, item_type, title,
             description, priority, severity, build_version, story_points,
-            deal_value_cents, deal_contact, position, feedback_count,
+            deal_value_cents, deal_contact, due_date, custom_fields, position, feedback_count,
             created_by, completed_at, archived_at, created_at, updated_at
         "#,
     )
@@ -453,10 +459,10 @@ pub async fn link_feedback(
     let target_item = sqlx::query_as::<_, Item>(
         r#"
         SELECT
-            id, organization_id, board_id, column_id, sprint_id,
+            id, organization_id, board_id, column_id, sprint_id, parent_item_id,
             assignee_user_id, assignee_team_id, item_type, title,
             description, priority, severity, build_version, story_points,
-            deal_value_cents, deal_contact, position, feedback_count,
+            deal_value_cents, deal_contact, due_date, custom_fields, position, feedback_count,
             created_by, completed_at, archived_at, created_at, updated_at
         FROM items
         WHERE id = $1 AND organization_id = $2
@@ -507,10 +513,10 @@ pub async fn link_feedback(
             updated_at = now()
         WHERE id = $1 AND organization_id = $2
         RETURNING
-            id, organization_id, board_id, column_id, sprint_id,
+            id, organization_id, board_id, column_id, sprint_id, parent_item_id,
             assignee_user_id, assignee_team_id, item_type, title,
             description, priority, severity, build_version, story_points,
-            deal_value_cents, deal_contact, position, feedback_count,
+            deal_value_cents, deal_contact, due_date, custom_fields, position, feedback_count,
             created_by, completed_at, archived_at, created_at, updated_at
         "#,
     )
@@ -580,10 +586,10 @@ pub async fn dismiss_feedback(
                     updated_at = now()
                 WHERE id = $1 AND organization_id = $2
                 RETURNING
-                    id, organization_id, board_id, column_id, sprint_id,
+                    id, organization_id, board_id, column_id, sprint_id, parent_item_id,
                     assignee_user_id, assignee_team_id, item_type, title,
                     description, priority, severity, build_version, story_points,
-                    deal_value_cents, deal_contact, position, feedback_count,
+                    deal_value_cents, deal_contact, due_date, custom_fields, position, feedback_count,
                     created_by, completed_at, archived_at, created_at, updated_at
                 "#,
             )

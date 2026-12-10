@@ -1,11 +1,14 @@
 import { Search, Sparkles, X } from 'lucide-react';
 import type {
   ItemType,
+  OrganizationItemType,
   OrgMember,
   Priority,
   Severity,
   TeamWithMembers,
 } from '../types';
+
+export type SubtaskFilterMode = 'all' | 'top_level' | 'subtasks';
 
 export interface BoardFilters {
   search: string;
@@ -15,6 +18,7 @@ export interface BoardFilters {
   teamId: string;
   assigneeUserId: string; // '' | 'unassigned' | user_id
   buildVersion: string;
+  subtaskMode: SubtaskFilterMode;
   includeArchived: boolean;
   myFocus: boolean;
 }
@@ -27,12 +31,14 @@ export const EMPTY_FILTERS: BoardFilters = {
   teamId: '',
   assigneeUserId: '',
   buildVersion: '',
+  subtaskMode: 'all',
   includeArchived: false,
   myFocus: false,
 };
 
 interface BoardFilterBarProps {
   filters: BoardFilters;
+  itemTypes: OrganizationItemType[];
   teams: TeamWithMembers[];
   userTeamNames: string[];
   members: OrgMember[];
@@ -43,6 +49,7 @@ interface BoardFilterBarProps {
 
 export function BoardFilterBar({
   filters,
+  itemTypes,
   teams,
   userTeamNames,
   members,
@@ -58,8 +65,12 @@ export function BoardFilterBar({
     Boolean(filters.teamId) ||
     Boolean(filters.assigneeUserId) ||
     Boolean(filters.buildVersion) ||
+    filters.subtaskMode !== 'all' ||
     filters.includeArchived ||
     filters.myFocus;
+
+  const hasBugType =
+    itemTypes.length === 0 || itemTypes.some((t) => t.show_bug_fields);
 
   return (
     <div className="border-b border-slate-200/70 dark:border-slate-700/60 bg-[#F8F9FA]/90 dark:bg-[#1E242B]/90">
@@ -109,9 +120,35 @@ export function BoardFilterBar({
           className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#2A323D] px-2 py-1 text-xs text-slate-700 dark:text-slate-200 focus:border-[#C59B27] focus:outline-none"
         >
           <option value="">All types</option>
-          <option value="task">Task</option>
-          <option value="bug">Bug</option>
-          <option value="deal">Deal</option>
+          {itemTypes.length > 0 ? (
+            itemTypes.map((t) => (
+              <option key={t.slug} value={t.slug}>
+                {t.label}
+              </option>
+            ))
+          ) : (
+            <>
+              <option value="task">Task</option>
+              <option value="bug">Bug</option>
+              <option value="deal">Deal</option>
+            </>
+          )}
+        </select>
+
+        <select
+          aria-label="Filter by hierarchy"
+          value={filters.subtaskMode}
+          onChange={(e) =>
+            onChange({
+              ...filters,
+              subtaskMode: e.target.value as SubtaskFilterMode,
+            })
+          }
+          className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#2A323D] px-2 py-1 text-xs text-slate-700 dark:text-slate-200 focus:border-[#C59B27] focus:outline-none"
+        >
+          <option value="all">All cards</option>
+          <option value="top_level">Top-level only</option>
+          <option value="subtasks">Subtasks only</option>
         </select>
 
         <select
@@ -129,20 +166,22 @@ export function BoardFilterBar({
           <option value="low">Low</option>
         </select>
 
-        <select
-          aria-label="Filter by severity"
-          value={filters.severity}
-          onChange={(e) =>
-            onChange({ ...filters, severity: e.target.value as Severity | '' })
-          }
-          className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#2A323D] px-2 py-1 text-xs text-slate-700 dark:text-slate-200 focus:border-[#C59B27] focus:outline-none"
-        >
-          <option value="">All severities</option>
-          <option value="blocker">Blocker</option>
-          <option value="major">Major</option>
-          <option value="minor">Minor</option>
-          <option value="cosmetic">Cosmetic</option>
-        </select>
+        {hasBugType && (
+          <select
+            aria-label="Filter by severity"
+            value={filters.severity}
+            onChange={(e) =>
+              onChange({ ...filters, severity: e.target.value as Severity | '' })
+            }
+            className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#2A323D] px-2 py-1 text-xs text-slate-700 dark:text-slate-200 focus:border-[#C59B27] focus:outline-none"
+          >
+            <option value="">All severities</option>
+            <option value="blocker">Blocker</option>
+            <option value="major">Major</option>
+            <option value="minor">Minor</option>
+            <option value="cosmetic">Cosmetic</option>
+          </select>
+        )}
 
         {teams.length > 0 && (
           <select

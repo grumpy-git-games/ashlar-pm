@@ -140,17 +140,30 @@ export function ReleaseNotesModal({
 
         {notes && (
           <div className="flex flex-wrap items-center gap-2 mb-3 text-[11px]">
-            <span className="rounded-full bg-rose-100 dark:bg-rose-950/60 px-2.5 py-0.5 font-semibold text-rose-800 dark:text-rose-300">
-              {notes.bugs.length} Bug {notes.bugs.length === 1 ? 'Fix' : 'Fixes'}
-            </span>
-            <span className="rounded-full bg-sky-100 dark:bg-sky-950/60 px-2.5 py-0.5 font-semibold text-sky-800 dark:text-sky-300">
-              {notes.tasks.length}{' '}
-              {notes.tasks.length === 1 ? 'Feature / Task' : 'Features & Tasks'}
-            </span>
-            {notes.deals.length > 0 && (
-              <span className="rounded-full bg-emerald-100 dark:bg-emerald-950/60 px-2.5 py-0.5 font-semibold text-emerald-800 dark:text-emerald-300">
-                {notes.deals.length} {notes.deals.length === 1 ? 'Deal' : 'Deals'}
-              </span>
+            {notes.by_type && notes.by_type.length > 0 ? (
+              notes.by_type.map((group) => (
+                <span
+                  key={group.item_type}
+                  className="rounded-full bg-slate-100 dark:bg-[#1E242B] border border-slate-200 dark:border-slate-700 px-2.5 py-0.5 font-semibold text-slate-700 dark:text-slate-200"
+                >
+                  {group.items.length} {group.label}
+                </span>
+              ))
+            ) : (
+              <>
+                <span className="rounded-full bg-rose-100 dark:bg-rose-950/60 px-2.5 py-0.5 font-semibold text-rose-800 dark:text-rose-300">
+                  {notes.bugs.length} Bug {notes.bugs.length === 1 ? 'Fix' : 'Fixes'}
+                </span>
+                <span className="rounded-full bg-sky-100 dark:bg-sky-950/60 px-2.5 py-0.5 font-semibold text-sky-800 dark:text-sky-300">
+                  {notes.tasks.length}{' '}
+                  {notes.tasks.length === 1 ? 'Feature / Task' : 'Features & Tasks'}
+                </span>
+                {notes.deals.length > 0 && (
+                  <span className="rounded-full bg-emerald-100 dark:bg-emerald-950/60 px-2.5 py-0.5 font-semibold text-emerald-800 dark:text-emerald-300">
+                    {notes.deals.length} {notes.deals.length === 1 ? 'Deal' : 'Deals'}
+                  </span>
+                )}
+              </>
             )}
           </div>
         )}
