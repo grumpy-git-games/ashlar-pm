@@ -124,6 +124,63 @@ where
     Ok(())
 }
 
+/// Deterministic board management check (department / restricted-board autonomy):
+/// Caller must already have board access (or this fails with 404).
+/// Authorized for:
+/// (a) org `owner`
+/// (b) org `admin` who has access to that board
+/// (c) a `leader_user_id` or `team_members.can_manage_roster = true` co-manager of one of
+///     that restricted board's assigned `board_teams`.
+pub async fn ensure_board_manage_access<'e, E>(
+    executor: E,
+    auth: &AuthUser,
+    board_id: Uuid,
+) -> AppResult<()>
+where
+    E: sqlx::Executor<'e, Database = sqlx::Postgres>,
+{
+    if auth.is_org_admin() {
+        return Ok(());
+    }
+
+    let can_manage: bool = sqlx::query_scalar(
+        r#"
+        SELECT EXISTS(
+            SELECT 1
+            FROM boards b
+            INNER JOIN board_teams bt
+                ON bt.board_id = b.id AND bt.organization_id = b.organization_id
+            INNER JOIN teams t
+                ON t.id = bt.team_id AND t.organization_id = bt.organization_id
+            LEFT JOIN team_members tm
+                ON tm.team_id = t.id
+               AND tm.organization_id = t.organization_id
+               AND tm.user_id = $3
+            WHERE b.id = $1
+              AND b.organization_id = $2
+              AND b.visibility = 'restricted'
+              AND (
+                  t.leader_user_id = $3
+                  OR COALESCE(tm.can_manage_roster, false) = true
+              )
+        )
+        "#,
+    )
+    .bind(board_id)
+    .bind(auth.organization_id)
+    .bind(auth.user_id)
+    .fetch_one(executor)
+    .await?;
+
+    if !can_manage {
+        return Err(AppError::Forbidden(
+            "board customization requires an organization admin or a leader/co-manager of a team assigned to this restricted board"
+                .to_string(),
+        ));
+    }
+    Ok(())
+}
+
 #[derive(FromRow)]
 struct SessionRow {
     user_id: Uuid,

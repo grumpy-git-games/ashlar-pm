@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::{
-    auth::{ensure_board_access, AuthUser},
+    auth::{ensure_board_access, ensure_board_manage_access, AuthUser},
     error::{AppError, AppResult},
     models::{
         deserialize_double_option, Board, BoardCustomField, Column, Item, OrganizationItemType,
@@ -578,6 +578,7 @@ pub async fn update_board(
 
     let mut tx = state.db.begin().await?;
     ensure_board_access(&mut *tx, &auth, board_id).await?;
+    ensure_board_manage_access(&mut *tx, &auth, board_id).await?;
 
     let existing = sqlx::query_as::<_, Board>(
         r#"

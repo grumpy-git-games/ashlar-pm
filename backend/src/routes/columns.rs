@@ -7,7 +7,7 @@ use serde::Deserialize;
 use uuid::Uuid;
 
 use crate::{
-    auth::{ensure_board_access, AuthUser},
+    auth::{ensure_board_access, ensure_board_manage_access, AuthUser},
     error::{AppError, AppResult},
     models::Column,
     routes::sprints::recalculate_active_sprint_snapshot,
@@ -37,8 +37,6 @@ pub async fn create_column(
     Path(board_id): Path<Uuid>,
     Json(payload): Json<CreateColumnRequest>,
 ) -> AppResult<(StatusCode, Json<Column>)> {
-    auth.require_org_admin()?;
-
     let name = payload.name.trim().to_string();
     if name.is_empty() {
         return Err(AppError::BadRequest("column name is required".to_string()));
@@ -47,6 +45,7 @@ pub async fn create_column(
     let mut tx = state.db.begin().await?;
 
     ensure_board_access(&mut *tx, &auth, board_id).await?;
+    ensure_board_manage_access(&mut *tx, &auth, board_id).await?;
 
     let next_pos: i32 = sqlx::query_scalar(
         r#"
@@ -87,8 +86,6 @@ pub async fn update_column(
     Path(column_id): Path<Uuid>,
     Json(payload): Json<UpdateColumnRequest>,
 ) -> AppResult<Json<Column>> {
-    auth.require_org_admin()?;
-
     let mut tx = state.db.begin().await?;
 
     let existing = sqlx::query_as::<_, Column>(
@@ -108,6 +105,7 @@ pub async fn update_column(
     ensure_board_access(&mut *tx, &auth, existing.board_id)
         .await
         .map_err(|_| AppError::NotFound("column not found".to_string()))?;
+    ensure_board_manage_access(&mut *tx, &auth, existing.board_id).await?;
 
     let next_name = match payload.name {
         Some(n) => {
@@ -194,8 +192,6 @@ pub async fn move_column(
     Path(column_id): Path<Uuid>,
     Json(payload): Json<MoveColumnRequest>,
 ) -> AppResult<Json<Column>> {
-    auth.require_org_admin()?;
-
     if payload.target_position < 0 {
         return Err(AppError::BadRequest(
             "target_position must be non-negative".to_string(),
@@ -221,6 +217,7 @@ pub async fn move_column(
     ensure_board_access(&mut *tx, &auth, col.board_id)
         .await
         .map_err(|_| AppError::NotFound("column not found".to_string()))?;
+    ensure_board_manage_access(&mut *tx, &auth, col.board_id).await?;
 
     let mut ids: Vec<Uuid> = sqlx::query_scalar(
         r#"
@@ -271,8 +268,6 @@ pub async fn delete_column(
     State(state): State<AppState>,
     Path(column_id): Path<Uuid>,
 ) -> AppResult<StatusCode> {
-    auth.require_org_admin()?;
-
     let mut tx = state.db.begin().await?;
 
     let col = sqlx::query_as::<_, Column>(
@@ -292,6 +287,7 @@ pub async fn delete_column(
     ensure_board_access(&mut *tx, &auth, col.board_id)
         .await
         .map_err(|_| AppError::NotFound("column not found".to_string()))?;
+    ensure_board_manage_access(&mut *tx, &auth, col.board_id).await?;
 
     let item_count: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM items WHERE column_id = $1 AND organization_id = $2",

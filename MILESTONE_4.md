@@ -15,7 +15,7 @@ Ensure `fix/m3-hardening` is merged to `main`, then create branch `feat/mileston
   - Extend `POST /api/v1/boards` to accept `initial_columns` and `initial_custom_fields` for starter presets, and extend `GET /api/v1/boards/:id/release-notes` with `by_type` grouping alongside legacy arrays.
   - Add unit and cross-tenant integration tests covering custom types, invalid/required custom field rejection, custom field cleanup, subtask cycle/depth/same-board guards, and rollup progress counts.
 
-- [ ] **Slice 3: Department-Ready Teams, Hierarchy, Member Titles & Demo HR Showcase**
+- [x] **Slice 3: Department-Ready Teams, Hierarchy, Member Titles & Demo HR Showcase**
   - Extend `teams` CRUD with customizable `team_type` (e.g., `Department`, `Squad`, `Working Group`) and `parent_team_id` with Rust cycle-detection validation.
   - Extend `team_members` with customizable `team_role` titles and `can_manage_roster` co-manager permission (`PATCH /api/v1/teams/:id/members/:user_id`), plus allow restricted-board team leaders/co-managers to manage their board's columns and custom fields.
   - Extend `"Ashlar Demo Studio"` (`SEED_DEMO_DATA=true`) with board categories, custom HR types (`candidate`, `onboarding`, `policy`), the `"People & HR"` department team (led by `hr.lead@ashlar.demo`), a restricted `"HR — Hiring & Onboarding"` board with custom fields and an onboarding parent card with assigned subtasks, plus a Game Dev milestone parent card with linked subtasks.

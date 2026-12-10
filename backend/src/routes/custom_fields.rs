@@ -11,7 +11,7 @@ use serde_json::{Map, Value};
 use uuid::Uuid;
 
 use crate::{
-    auth::{ensure_board_access, AuthUser},
+    auth::{ensure_board_access, ensure_board_manage_access, AuthUser},
     error::{AppError, AppResult},
     models::BoardCustomField,
     AppState,
@@ -300,11 +300,11 @@ pub async fn create_board_custom_field(
     Path(board_id): Path<Uuid>,
     Json(payload): Json<CreateCustomFieldRequest>,
 ) -> AppResult<(StatusCode, Json<BoardCustomField>)> {
-    auth.require_org_admin()?;
     let (field_key, label, field_type, options) = validate_create_custom_field_input(&payload)?;
 
     let mut tx = state.db.begin().await?;
     ensure_board_access(&mut *tx, &auth, board_id).await?;
+    ensure_board_manage_access(&mut *tx, &auth, board_id).await?;
 
     let current_count: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM board_custom_fields WHERE board_id = $1 AND organization_id = $2",
@@ -385,8 +385,6 @@ pub async fn update_custom_field(
     Path(field_id): Path<Uuid>,
     Json(payload): Json<UpdateCustomFieldRequest>,
 ) -> AppResult<Json<BoardCustomField>> {
-    auth.require_org_admin()?;
-
     let mut tx = state.db.begin().await?;
 
     let existing = sqlx::query_as::<_, BoardCustomField>(
@@ -408,6 +406,7 @@ pub async fn update_custom_field(
     ensure_board_access(&mut *tx, &auth, existing.board_id)
         .await
         .map_err(|_| AppError::NotFound("custom field not found".to_string()))?;
+    ensure_board_manage_access(&mut *tx, &auth, existing.board_id).await?;
 
     let next_label = match payload.label {
         Some(l) => {
@@ -468,8 +467,6 @@ pub async fn delete_custom_field(
     State(state): State<AppState>,
     Path(field_id): Path<Uuid>,
 ) -> AppResult<StatusCode> {
-    auth.require_org_admin()?;
-
     let mut tx = state.db.begin().await?;
 
     let existing = sqlx::query_as::<_, BoardCustomField>(
@@ -491,6 +488,7 @@ pub async fn delete_custom_field(
     ensure_board_access(&mut *tx, &auth, existing.board_id)
         .await
         .map_err(|_| AppError::NotFound("custom field not found".to_string()))?;
+    ensure_board_manage_access(&mut *tx, &auth, existing.board_id).await?;
 
     sqlx::query("DELETE FROM board_custom_fields WHERE id = $1 AND organization_id = $2")
         .bind(field_id)

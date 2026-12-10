@@ -126,7 +126,7 @@ pub fn build_router_with_static(state: AppState, static_dir: Option<&Path>) -> R
         .route("/teams/{id}/members", post(routes::teams::add_team_member))
         .route(
             "/teams/{id}/members/{user_id}",
-            delete(routes::teams::remove_team_member),
+            patch(routes::teams::update_team_member).delete(routes::teams::remove_team_member),
         )
         .route("/teams/{id}/triage", get(routes::teams::list_team_triage))
         .route(
