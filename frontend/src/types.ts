@@ -70,6 +70,7 @@ export interface Board {
   name: string;
   description: string | null;
   gamification_enabled: boolean;
+  allowed_team_ids: string[];
   created_at: string;
 }
 

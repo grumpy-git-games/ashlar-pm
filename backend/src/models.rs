@@ -27,6 +27,7 @@ pub struct Board {
     pub name: String,
     pub description: Option<String>,
     pub gamification_enabled: bool,
+    pub allowed_team_ids: Vec<Uuid>,
     pub created_at: DateTime<Utc>,
 }
 

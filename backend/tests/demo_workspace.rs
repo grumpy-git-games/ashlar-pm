@@ -264,20 +264,25 @@ async fn demo_seed_idempotent_and_isolated_from_other_organizations() {
     assert!(members_arr.iter().any(|m| m["role"] == "admin"));
     assert!(members_arr.iter().any(|m| m["role"] == "member"));
 
-    // Verify 2 sample demo teams with multi-member rosters and unassigned items in Team Triage
+    // Verify 3 sample demo teams (Gameplay Engineering, Art & Audio, Production & BizDev)
     let (teams_st, _, demo_teams) =
         send_json(&app, Method::GET, "/api/v1/teams", Some(&demo_cookie), None).await;
     assert_eq!(teams_st, StatusCode::OK);
     let teams_arr = demo_teams.as_array().unwrap();
-    assert_eq!(teams_arr.len(), 2);
+    assert_eq!(teams_arr.len(), 3);
     assert!(teams_arr
         .iter()
-        .all(|t| t["members"].as_array().unwrap().len() >= 3 && t["leader_user_id"].is_string()));
-    let first_team_id = teams_arr[0]["id"].as_str().unwrap();
+        .all(|t| t["members"].as_array().unwrap().len() >= 2 && t["leader_user_id"].is_string()));
+    let gameplay_team_id = teams_arr
+        .iter()
+        .find(|t| t["name"] == "Gameplay Engineering")
+        .unwrap()["id"]
+        .as_str()
+        .unwrap();
     let (triage_st, _, team_triage) = send_json(
         &app,
         Method::GET,
-        &format!("/api/v1/teams/{first_team_id}/triage"),
+        &format!("/api/v1/teams/{gameplay_team_id}/triage"),
         Some(&demo_cookie),
         None,
     )
@@ -491,4 +496,213 @@ async fn demo_reset_enforces_flag_and_user_guard_and_only_resets_demo_org() {
     assert_eq!(normal_st, StatusCode::OK);
     assert_eq!(normal_state["items"].as_array().unwrap().len(), 1);
     assert_eq!(normal_state["items"][0]["title"], "Protected customer card");
+}
+
+#[tokio::test]
+async fn demo_perspective_switching_and_board_team_access_scoping() {
+    let _guard = DEMO_TEST_LOCK.lock().await;
+    let pool = connect_db(&test_db_url()).await.unwrap();
+    run_migrations(&pool).await.unwrap();
+    purge_demo_records(&pool).await;
+
+    let app_enabled = create_app(&test_config(true)).await.unwrap();
+    let app_disabled = build_router(
+        AppState::new(
+            pool.clone(),
+            "test-session-secret-with-more-than-32-bytes-entropy".to_string(),
+        )
+        .with_seed_demo_data(false),
+    );
+
+    // Sign in as Ashlar Demo (owner)
+    let (_, demo_cookie, login_body) = send_json(
+        &app_enabled,
+        Method::POST,
+        "/api/v1/auth/login",
+        None,
+        Some(json!({
+            "email": DEMO_USER_EMAIL,
+            "password": DEMO_USER_PASSWORD
+        })),
+    )
+    .await;
+    let demo_cookie = demo_cookie.unwrap();
+    let owner_id = login_body["user"]["id"].as_str().unwrap().to_string();
+
+    // Owner sees both boards; capture BizDev board ID
+    let (_, _, owner_boards) = send_json(
+        &app_enabled,
+        Method::GET,
+        "/api/v1/boards",
+        Some(&demo_cookie),
+        None,
+    )
+    .await;
+    assert_eq!(owner_boards.as_array().unwrap().len(), 2);
+    let bizdev_id = owner_boards
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|b| b["name"] == "Publisher & B2B Outreach")
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    // Look up Devon Park (member, Art & Audio Lead) and Maya Lin (admin)
+    let (_, _, members) = send_json(
+        &app_enabled,
+        Method::GET,
+        "/api/v1/org/members",
+        Some(&demo_cookie),
+        None,
+    )
+    .await;
+    let devon_id = members
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["email"] == "devon.park@demo.ashlar.local")
+        .unwrap()["user_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let maya_id = members
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["email"] == "maya.lin@demo.ashlar.local")
+        .unwrap()["user_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    // 1. Perspective switching is strictly forbidden when SEED_DEMO_DATA=false
+    let (disabled_sw, _, _) = send_json(
+        &app_disabled,
+        Method::POST,
+        "/api/v1/demo/switch-user",
+        Some(&demo_cookie),
+        Some(json!({ "user_id": devon_id })),
+    )
+    .await;
+    assert_eq!(disabled_sw, StatusCode::FORBIDDEN);
+
+    // 2. Switch perspective to Devon Park (Artist / member)
+    let (sw_devon_st, _, sw_devon_body) = send_json(
+        &app_enabled,
+        Method::POST,
+        "/api/v1/demo/switch-user",
+        Some(&demo_cookie),
+        Some(json!({ "user_id": devon_id })),
+    )
+    .await;
+    assert_eq!(sw_devon_st, StatusCode::OK);
+    assert_eq!(sw_devon_body["role"], "member");
+    assert_eq!(sw_devon_body["demo_mode"], true);
+
+    // Devon Park ONLY sees "Clockwork Orchard — Alpha" (BizDev board is hidden!)
+    let (_, _, devon_boards) = send_json(
+        &app_enabled,
+        Method::GET,
+        "/api/v1/boards",
+        Some(&demo_cookie),
+        None,
+    )
+    .await;
+    let devon_boards_arr = devon_boards.as_array().unwrap();
+    assert_eq!(devon_boards_arr.len(), 1);
+    assert_eq!(devon_boards_arr[0]["name"], "Clockwork Orchard — Alpha");
+
+    // Direct access to Production/BizDev board state is blocked (404 Not Found)
+    let (bizdev_blocked, _, _) = send_json(
+        &app_enabled,
+        Method::GET,
+        &format!("/api/v1/boards/{bizdev_id}/state"),
+        Some(&demo_cookie),
+        None,
+    )
+    .await;
+    assert_eq!(bizdev_blocked, StatusCode::NOT_FOUND);
+
+    // Devon cannot call org admin routes or demo reset while viewing as member
+    let (devon_invites_forbid, _, _) = send_json(
+        &app_enabled,
+        Method::GET,
+        "/api/v1/org/invites",
+        Some(&demo_cookie),
+        None,
+    )
+    .await;
+    assert_eq!(devon_invites_forbid, StatusCode::FORBIDDEN);
+
+    let (devon_reset_forbid, _, _) = send_json(
+        &app_enabled,
+        Method::POST,
+        "/api/v1/demo/reset",
+        Some(&demo_cookie),
+        None,
+    )
+    .await;
+    assert_eq!(devon_reset_forbid, StatusCode::FORBIDDEN);
+
+    // 3. Switch perspective to Maya Lin (admin) -> sees BOTH boards
+    let (sw_maya_st, _, sw_maya_body) = send_json(
+        &app_enabled,
+        Method::POST,
+        "/api/v1/demo/switch-user",
+        Some(&demo_cookie),
+        Some(json!({ "user_id": maya_id })),
+    )
+    .await;
+    assert_eq!(sw_maya_st, StatusCode::OK);
+    assert_eq!(sw_maya_body["role"], "admin");
+
+    let (_, _, maya_boards) = send_json(
+        &app_enabled,
+        Method::GET,
+        "/api/v1/boards",
+        Some(&demo_cookie),
+        None,
+    )
+    .await;
+    assert_eq!(maya_boards.as_array().unwrap().len(), 2);
+
+    // 4. Switch back to Ashlar Demo (owner)
+    let (sw_back_st, _, _) = send_json(
+        &app_enabled,
+        Method::POST,
+        "/api/v1/demo/switch-user",
+        Some(&demo_cookie),
+        Some(json!({ "user_id": owner_id })),
+    )
+    .await;
+    assert_eq!(sw_back_st, StatusCode::OK);
+
+    // 5. Non-demo tenant cannot call /api/v1/demo/switch-user
+    let unique = Uuid::new_v4().simple().to_string();
+    let (_, normal_cookie, _) = send_json(
+        &app_enabled,
+        Method::POST,
+        "/api/v1/auth/register",
+        None,
+        Some(json!({
+            "email": format!("outsider+{unique}@example.com"),
+            "password": "secure-real-password",
+            "display_name": "Outsider",
+            "organization_name": format!("Outsider Org {unique}")
+        })),
+    )
+    .await;
+    let normal_cookie = normal_cookie.unwrap();
+
+    let (outsider_sw, _, _) = send_json(
+        &app_enabled,
+        Method::POST,
+        "/api/v1/demo/switch-user",
+        Some(&normal_cookie),
+        Some(json!({ "user_id": owner_id })),
+    )
+    .await;
+    assert_eq!(outsider_sw, StatusCode::FORBIDDEN);
 }

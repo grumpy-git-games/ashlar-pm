@@ -33,6 +33,11 @@ pub const DEMO_TEAMMATES: &[(&str, &str, &str)] = &[
     ),
 ];
 
+pub fn is_demo_email(email: &str) -> bool {
+    let lower = email.trim().to_lowercase();
+    lower == DEMO_USER_EMAIL || DEMO_TEAMMATES.iter().any(|(e, _, _)| *e == lower)
+}
+
 #[derive(Clone, Copy)]
 struct DemoRoster {
     owner_id: Uuid,
@@ -287,9 +292,9 @@ async fn populate_demo_org_data(
     org_id: Uuid,
     roster: DemoRoster,
 ) -> AppResult<()> {
-    let (gameplay_team_id, art_team_id) = seed_demo_teams(tx, org_id, roster).await?;
+    let (gameplay_team_id, art_team_id, prod_team_id) = seed_demo_teams(tx, org_id, roster).await?;
     seed_game_dev_board(tx, org_id, roster, gameplay_team_id, art_team_id).await?;
-    seed_biz_dev_board(tx, org_id, roster).await?;
+    seed_biz_dev_board(tx, org_id, roster, prod_team_id).await?;
     Ok(())
 }
 
@@ -297,13 +302,15 @@ async fn seed_demo_teams(
     tx: &mut Transaction<'_, Postgres>,
     org_id: Uuid,
     roster: DemoRoster,
-) -> AppResult<(Uuid, Uuid)> {
+) -> AppResult<(Uuid, Uuid, Uuid)> {
     let gameplay_id = Uuid::new_v4();
     let art_id = Uuid::new_v4();
+    let prod_id = Uuid::new_v4();
 
     // Gameplay Engineering led by Ashlar Demo (owner), includes Maya Lin (admin) & Sam Rivera (member).
     // Art & Audio led by Devon Park (org 'member' demonstrating Team Leader autonomy), includes Sam & Ashlar Demo.
-    let team_specs: [(Uuid, &str, &str, Uuid, &[Uuid]); 2] = [
+    // Production & BizDev led by Ashlar Demo (owner), includes Maya Lin (admin) — gates access to BizDev board.
+    let team_specs: [(Uuid, &str, &str, Uuid, &[Uuid]); 3] = [
         (
             gameplay_id,
             "Gameplay Engineering",
@@ -317,6 +324,13 @@ async fn seed_demo_teams(
             "Environment shaders, UI polish, and FMOD soundscapes",
             roster.devon_id,
             &[roster.devon_id, roster.sam_id, roster.owner_id],
+        ),
+        (
+            prod_id,
+            "Production & BizDev",
+            "Publisher outreach, contracts, grants, and executive studio planning",
+            roster.owner_id,
+            &[roster.owner_id, roster.maya_id],
         ),
     ];
 
@@ -351,7 +365,7 @@ async fn seed_demo_teams(
         }
     }
 
-    Ok((gameplay_id, art_id))
+    Ok((gameplay_id, art_id, prod_id))
 }
 
 async fn seed_game_dev_board(
@@ -869,6 +883,7 @@ async fn seed_biz_dev_board(
     tx: &mut Transaction<'_, Postgres>,
     org_id: Uuid,
     roster: DemoRoster,
+    prod_team_id: Uuid,
 ) -> AppResult<()> {
     let board_id = Uuid::new_v4();
     sqlx::query(
@@ -881,6 +896,19 @@ async fn seed_biz_dev_board(
     .bind(org_id)
     .bind("Publisher & B2B Outreach")
     .bind("Indie publisher pitches, platform showcase deals, and B2B licensing pipeline")
+    .execute(&mut **tx)
+    .await?;
+
+    // Restrict Business Dev & Executive Planning board to Production & BizDev (plus org owners/admins).
+    sqlx::query(
+        r#"
+        INSERT INTO board_teams (board_id, organization_id, team_id)
+        VALUES ($1, $2, $3)
+        "#,
+    )
+    .bind(board_id)
+    .bind(org_id)
+    .bind(prod_team_id)
     .execute(&mut **tx)
     .await?;
 

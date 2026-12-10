@@ -129,8 +129,9 @@ export default function App() {
   const [guideOpen, setGuideOpen] = useState(false);
   const [togglingGamification, setTogglingGamification] = useState(false);
   const [resettingDemo, setResettingDemo] = useState(false);
+  const [switchingDemoUser, setSwitchingDemoUser] = useState(false);
 
-  const isDemoUser = auth?.user.email === DEMO_USER_EMAIL;
+  const isDemoMode = Boolean(auth?.demo_mode) || auth?.user.email === DEMO_USER_EMAIL;
 
   const loadOrgContext = useCallback(async () => {
     const [orgList, memberList, teamList, notifRes] = await Promise.all([
@@ -223,15 +224,42 @@ export default function App() {
   ]);
 
   const loadWorkspace = useCallback(
-    async (preferredBoardId?: string) => {
-      const [list] = await Promise.all([api.listBoards(), loadOrgContext()]);
+    async (
+      preferredBoardId?: string,
+      sessionOverride?: { userId: string; role: string }
+    ) => {
+      const [list, orgList, memberList, teamList, notifRes] = await Promise.all([
+        api.listBoards(),
+        api.listOrgs(),
+        api.listOrgMembers(),
+        api.listTeams(),
+        api.listNotifications(false),
+      ]);
       setBoards(list);
+      setOrgs(orgList);
+      setOrgMembers(memberList);
+      setTeams(teamList);
+      setNotifications(notifRes.notifications);
+      setUnreadNotifications(notifRes.unread_count);
+
       const selected =
         (preferredBoardId && list.find((b) => b.id === preferredBoardId)?.id) ||
         list[0]?.id ||
         null;
       setActiveBoardId(selected);
-      setFilters(EMPTY_FILTERS);
+
+      // Automatically enable calm "My Focus" filtering for non-admin team members
+      // so artists/engineers land straight on their own & team's cards (toggleable in 1 click).
+      const activeUserId = sessionOverride?.userId ?? auth?.user.id;
+      const activeRole = sessionOverride?.role ?? auth?.role;
+      const belongsToTeam =
+        Boolean(activeUserId) &&
+        teamList.some((t) =>
+          t.members.some((m) => m.user_id === activeUserId)
+        );
+      const autoFocus = activeRole === 'member' && belongsToTeam;
+      setFilters({ ...EMPTY_FILTERS, myFocus: autoFocus });
+
       if (selected) {
         await loadBoardData(selected, '', false);
       } else {
@@ -240,7 +268,7 @@ export default function App() {
         setBurndown(null);
       }
     },
-    [loadBoardData, loadOrgContext]
+    [loadBoardData, auth?.user.id, auth?.role]
   );
 
   useEffect(() => {
@@ -263,7 +291,10 @@ export default function App() {
           }
         }
         setAuth(activeSession);
-        await loadWorkspace();
+        await loadWorkspace(undefined, {
+          userId: activeSession.user.id,
+          role: activeSession.role,
+        });
       })
       .catch(() => {
         setAuth(null);
@@ -351,12 +382,35 @@ export default function App() {
     return Array.from(set).sort();
   }, [boardState]);
 
+  const userTeamIds = useMemo(() => {
+    if (!auth) return new Set<string>();
+    return new Set(
+      teams
+        .filter((t) => t.members.some((m) => m.user_id === auth.user.id))
+        .map((t) => t.id)
+    );
+  }, [teams, auth]);
+
+  const userTeamNames = useMemo(() => {
+    if (!auth) return [];
+    return teams
+      .filter((t) => t.members.some((m) => m.user_id === auth.user.id))
+      .map((t) => t.name);
+  }, [teams, auth]);
+
   const filteredBoardState = useMemo<BoardStateResponse | null>(() => {
     if (!boardState) return null;
     const searchLower = filters.search.trim().toLowerCase();
 
     const filteredItems = boardState.items.filter((item) => {
       if (selectedSprintId && item.sprint_id !== selectedSprintId) return false;
+      if (filters.myFocus && auth) {
+        const assignedToMe = item.assignee_user_id === auth.user.id;
+        const assignedToMyTeam =
+          item.assignee_team_id !== null &&
+          userTeamIds.has(item.assignee_team_id);
+        if (!assignedToMe && !assignedToMyTeam) return false;
+      }
       if (filters.itemType && item.item_type !== filters.itemType) return false;
       if (filters.priority && item.priority !== filters.priority) return false;
       if (filters.severity && item.severity !== filters.severity) return false;
@@ -385,7 +439,7 @@ export default function App() {
     });
 
     return { ...boardState, items: filteredItems };
-  }, [boardState, selectedSprintId, filters]);
+  }, [boardState, selectedSprintId, filters, auth, userTeamIds]);
 
   const defaultSprintIdForNewCard = useMemo(() => {
     if (selectedSprintId) return selectedSprintId;
@@ -395,7 +449,10 @@ export default function App() {
   async function handleAuthenticated(session: AuthResponse) {
     setAuth(session);
     setError(null);
-    await loadWorkspace(session.default_board_id);
+    await loadWorkspace(session.default_board_id, {
+      userId: session.user.id,
+      role: session.role,
+    });
   }
 
   async function handleLogout() {
@@ -426,7 +483,10 @@ export default function App() {
     try {
       const switched = await api.switchOrg(orgId);
       setAuth(switched);
-      await loadWorkspace();
+      await loadWorkspace(undefined, {
+        userId: switched.user.id,
+        role: switched.role,
+      });
     } catch (err) {
       setError(
         err instanceof ApiError ? err.message : 'Failed to switch organization'
@@ -434,12 +494,47 @@ export default function App() {
     }
   }
 
+  async function handleSwitchDemoUser(userId: string) {
+    setSwitchingDemoUser(true);
+    setError(null);
+    setItemModalOpen(false);
+    setBoardSettingsOpen(false);
+    setWorkspaceSettingsOpen(false);
+    setTeamTriageOpen(false);
+    setTriageOpen(false);
+    try {
+      const switched = await api.switchDemoUser(userId);
+      setAuth(switched);
+      await loadWorkspace(activeBoardId ?? undefined, {
+        userId: switched.user.id,
+        role: switched.role,
+      });
+    } catch (err) {
+      setError(
+        err instanceof ApiError
+          ? err.message
+          : 'Failed to switch demo perspective'
+      );
+    } finally {
+      setSwitchingDemoUser(false);
+    }
+  }
+
+  async function handleUpdateAllowedTeams(teamIds: string[]) {
+    if (!activeBoardId) return;
+    const updated = await api.updateBoard(activeBoardId, {
+      allowed_team_ids: teamIds,
+    });
+    setBoardState((prev) => (prev ? { ...prev, board: updated } : prev));
+    setBoards((prev) => prev.map((b) => (b.id === updated.id ? updated : b)));
+  }
+
   async function handleResetDemo() {
     setResettingDemo(true);
     setError(null);
     try {
       await api.resetDemoData();
-      await loadWorkspace();
+      await loadWorkspace(undefined, auth ? { userId: auth.user.id, role: auth.role } : undefined);
     } catch (err) {
       setError(
         err instanceof ApiError ? err.message : 'Failed to reset demo workspace'
@@ -453,7 +548,8 @@ export default function App() {
     setActiveBoardId(boardId);
     setError(null);
     setShowBurndown(false);
-    setFilters(EMPTY_FILTERS);
+    const keepFocus = auth?.role === 'member' && userTeamIds.size > 0;
+    setFilters({ ...EMPTY_FILTERS, myFocus: keepFocus });
     try {
       await loadBoardData(boardId, '', false);
     } catch (err) {
@@ -645,9 +741,14 @@ export default function App() {
 
   return (
     <div className="min-h-screen bg-[#F8F9FA] dark:bg-[#1E242B] text-slate-900 dark:text-slate-100">
-      {isDemoUser && (
+      {isDemoMode && (
         <DemoBanner
+          currentUserId={auth.user.id}
+          currentUserEmail={auth.user.email}
+          members={orgMembers}
+          switchingUser={switchingDemoUser}
           resetting={resettingDemo}
+          onSwitchUser={handleSwitchDemoUser}
           onReset={handleResetDemo}
           onOpenGuide={() => setGuideOpen(true)}
         />
@@ -698,6 +799,7 @@ export default function App() {
           <BoardHeader
             boardState={boardState}
             sprints={sprints}
+            teams={teams}
             selectedSprintId={selectedSprintId}
             burndown={burndown}
             showBurndown={showBurndown}
@@ -712,6 +814,7 @@ export default function App() {
           <BoardFilterBar
             filters={filters}
             teams={teams}
+            userTeamNames={userTeamNames}
             members={orgMembers}
             buildVersions={buildVersions}
             searchInputRef={searchInputRef}
@@ -824,9 +927,11 @@ export default function App() {
             open={boardSettingsOpen}
             board={boardState.board}
             columns={boardState.columns}
+            teams={teams}
             userRole={auth.role}
             togglingGamification={togglingGamification}
             onToggleGamification={handleToggleGamification}
+            onUpdateAllowedTeams={handleUpdateAllowedTeams}
             onColumnsChanged={refreshActiveBoard}
             onClose={() => setBoardSettingsOpen(false)}
           />

@@ -59,7 +59,7 @@ const ROLE_CARDS: Array<{
     summary: 'Day-to-day workspace and board administration.',
     capabilities: [
       'Generate copyable invite links & remove non-owner members',
-      'Create teams, designate Team Leaders, manage columns & intake tokens',
+      'Create teams, designate Team Leaders, restrict board visibility, manage columns & intake tokens',
       'Moderate comments and read the organization event feed',
     ],
   },

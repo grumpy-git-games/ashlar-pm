@@ -238,6 +238,7 @@ export const api = {
     name: string;
     description?: string;
     gamification_enabled?: boolean;
+    allowed_team_ids?: string[];
   }): Promise<Board> {
     return request<Board>('/api/v1/boards', {
       method: 'POST',
@@ -250,6 +251,7 @@ export const api = {
       name?: string;
       description?: string;
       gamification_enabled?: boolean;
+      allowed_team_ids?: string[];
     }
   ): Promise<Board> {
     return request<Board>(`/api/v1/boards/${boardId}`, {
@@ -509,6 +511,12 @@ export const api = {
   resetDemoData(): Promise<DemoResetResponse> {
     return request<DemoResetResponse>('/api/v1/demo/reset', {
       method: 'POST',
+    });
+  },
+  switchDemoUser(userId: string): Promise<AuthResponse> {
+    return request<AuthResponse>('/api/v1/demo/switch-user', {
+      method: 'POST',
+      body: JSON.stringify({ user_id: userId }),
     });
   },
 };

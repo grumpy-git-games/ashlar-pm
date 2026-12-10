@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::{
-    auth::AuthUser,
+    auth::{ensure_board_access, AuthUser},
     error::{AppError, AppResult},
     models::{Board, Column, Item},
     AppState,
@@ -18,6 +18,7 @@ pub struct CreateBoardRequest {
     pub name: String,
     pub description: Option<String>,
     pub gamification_enabled: Option<bool>,
+    pub allowed_team_ids: Option<Vec<Uuid>>,
 }
 
 #[derive(Deserialize)]
@@ -25,6 +26,7 @@ pub struct UpdateBoardRequest {
     pub name: Option<String>,
     pub description: Option<String>,
     pub gamification_enabled: Option<bool>,
+    pub allowed_team_ids: Option<Vec<Uuid>>,
 }
 
 #[derive(Deserialize)]
@@ -64,17 +66,77 @@ pub async fn list_boards(
     auth: AuthUser,
     State(state): State<AppState>,
 ) -> AppResult<Json<Vec<Board>>> {
-    let boards = sqlx::query_as::<_, Board>(
-        r#"
-        SELECT id, organization_id, name, description, gamification_enabled, created_at
-        FROM boards
-        WHERE organization_id = $1
-        ORDER BY created_at ASC
-        "#,
-    )
-    .bind(auth.organization_id)
-    .fetch_all(&state.db)
-    .await?;
+    let boards = if auth.is_org_admin() {
+        sqlx::query_as::<_, Board>(
+            r#"
+            SELECT
+                b.id,
+                b.organization_id,
+                b.name,
+                b.description,
+                b.gamification_enabled,
+                COALESCE(
+                    ARRAY(
+                        SELECT bt.team_id
+                        FROM board_teams bt
+                        WHERE bt.board_id = b.id AND bt.organization_id = b.organization_id
+                        ORDER BY bt.team_id
+                    ),
+                    ARRAY[]::UUID[]
+                ) AS allowed_team_ids,
+                b.created_at
+            FROM boards b
+            WHERE b.organization_id = $1
+            ORDER BY b.created_at ASC
+            "#,
+        )
+        .bind(auth.organization_id)
+        .fetch_all(&state.db)
+        .await?
+    } else {
+        sqlx::query_as::<_, Board>(
+            r#"
+            SELECT
+                b.id,
+                b.organization_id,
+                b.name,
+                b.description,
+                b.gamification_enabled,
+                COALESCE(
+                    ARRAY(
+                        SELECT bt.team_id
+                        FROM board_teams bt
+                        WHERE bt.board_id = b.id AND bt.organization_id = b.organization_id
+                        ORDER BY bt.team_id
+                    ),
+                    ARRAY[]::UUID[]
+                ) AS allowed_team_ids,
+                b.created_at
+            FROM boards b
+            WHERE b.organization_id = $1
+              AND (
+                  NOT EXISTS (
+                      SELECT 1 FROM board_teams bt
+                      WHERE bt.board_id = b.id AND bt.organization_id = b.organization_id
+                  )
+                  OR EXISTS (
+                      SELECT 1
+                      FROM board_teams bt
+                      INNER JOIN team_members tm
+                          ON tm.team_id = bt.team_id AND tm.organization_id = bt.organization_id
+                      WHERE bt.board_id = b.id
+                        AND bt.organization_id = b.organization_id
+                        AND tm.user_id = $2
+                  )
+              )
+            ORDER BY b.created_at ASC
+            "#,
+        )
+        .bind(auth.organization_id)
+        .bind(auth.user_id)
+        .fetch_all(&state.db)
+        .await?
+    };
 
     Ok(Json(boards))
 }
@@ -89,14 +151,25 @@ pub async fn create_board(
         return Err(AppError::BadRequest("board name is required".to_string()));
     }
 
+    if payload
+        .allowed_team_ids
+        .as_ref()
+        .is_some_and(|ids| !ids.is_empty())
+    {
+        auth.require_org_admin()?;
+    }
+
     let mut tx = state.db.begin().await?;
     let board_id = Uuid::new_v4();
 
-    let board = sqlx::query_as::<_, Board>(
+    let mut board = sqlx::query_as::<_, Board>(
         r#"
         INSERT INTO boards (id, organization_id, name, description, gamification_enabled)
         VALUES ($1, $2, $3, $4, $5)
-        RETURNING id, organization_id, name, description, gamification_enabled, created_at
+        RETURNING
+            id, organization_id, name, description, gamification_enabled,
+            ARRAY[]::UUID[] AS allowed_team_ids,
+            created_at
         "#,
     )
     .bind(board_id)
@@ -106,6 +179,34 @@ pub async fn create_board(
     .bind(payload.gamification_enabled.unwrap_or(false))
     .fetch_one(&mut *tx)
     .await?;
+
+    if let Some(mut team_ids) = payload.allowed_team_ids {
+        team_ids.sort();
+        team_ids.dedup();
+        for &team_id in &team_ids {
+            let valid_team: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM teams WHERE id = $1 AND organization_id = $2)",
+            )
+            .bind(team_id)
+            .bind(auth.organization_id)
+            .fetch_one(&mut *tx)
+            .await?;
+            if !valid_team {
+                return Err(AppError::BadRequest(
+                    "team in allowed_team_ids does not belong to this organization".to_string(),
+                ));
+            }
+            sqlx::query(
+                "INSERT INTO board_teams (board_id, organization_id, team_id) VALUES ($1, $2, $3)",
+            )
+            .bind(board.id)
+            .bind(auth.organization_id)
+            .bind(team_id)
+            .execute(&mut *tx)
+            .await?;
+        }
+        board.allowed_team_ids = team_ids;
+    }
 
     let default_columns = [
         ("Backlog", 0, false),
@@ -142,16 +243,35 @@ pub async fn update_board(
     Path(board_id): Path<Uuid>,
     Json(payload): Json<UpdateBoardRequest>,
 ) -> AppResult<Json<Board>> {
+    if payload.allowed_team_ids.is_some() {
+        auth.require_org_admin()?;
+    }
+
+    let mut tx = state.db.begin().await?;
+    ensure_board_access(&mut *tx, &auth, board_id).await?;
+
     let existing = sqlx::query_as::<_, Board>(
         r#"
-        SELECT id, organization_id, name, description, gamification_enabled, created_at
-        FROM boards
-        WHERE id = $1 AND organization_id = $2
+        SELECT
+            b.id, b.organization_id, b.name, b.description, b.gamification_enabled,
+            COALESCE(
+                ARRAY(
+                    SELECT bt.team_id
+                    FROM board_teams bt
+                    WHERE bt.board_id = b.id AND bt.organization_id = b.organization_id
+                    ORDER BY bt.team_id
+                ),
+                ARRAY[]::UUID[]
+            ) AS allowed_team_ids,
+            b.created_at
+        FROM boards b
+        WHERE b.id = $1 AND b.organization_id = $2
+        FOR UPDATE OF b
         "#,
     )
     .bind(board_id)
     .bind(auth.organization_id)
-    .fetch_optional(&state.db)
+    .fetch_optional(&mut *tx)
     .await?
     .ok_or_else(|| AppError::NotFound("board not found".to_string()))?;
 
@@ -177,12 +297,51 @@ pub async fn update_board(
         .gamification_enabled
         .unwrap_or(existing.gamification_enabled);
 
-    let updated = sqlx::query_as::<_, Board>(
+    let next_allowed_teams = match payload.allowed_team_ids {
+        Some(mut team_ids) => {
+            team_ids.sort();
+            team_ids.dedup();
+            sqlx::query("DELETE FROM board_teams WHERE board_id = $1 AND organization_id = $2")
+                .bind(board_id)
+                .bind(auth.organization_id)
+                .execute(&mut *tx)
+                .await?;
+            for &team_id in &team_ids {
+                let valid_team: bool = sqlx::query_scalar(
+                    "SELECT EXISTS(SELECT 1 FROM teams WHERE id = $1 AND organization_id = $2)",
+                )
+                .bind(team_id)
+                .bind(auth.organization_id)
+                .fetch_one(&mut *tx)
+                .await?;
+                if !valid_team {
+                    return Err(AppError::BadRequest(
+                        "team in allowed_team_ids does not belong to this organization".to_string(),
+                    ));
+                }
+                sqlx::query(
+                    "INSERT INTO board_teams (board_id, organization_id, team_id) VALUES ($1, $2, $3)",
+                )
+                .bind(board_id)
+                .bind(auth.organization_id)
+                .bind(team_id)
+                .execute(&mut *tx)
+                .await?;
+            }
+            team_ids
+        }
+        None => existing.allowed_team_ids,
+    };
+
+    let mut updated = sqlx::query_as::<_, Board>(
         r#"
         UPDATE boards
         SET name = $1, description = $2, gamification_enabled = $3
         WHERE id = $4 AND organization_id = $5
-        RETURNING id, organization_id, name, description, gamification_enabled, created_at
+        RETURNING
+            id, organization_id, name, description, gamification_enabled,
+            ARRAY[]::UUID[] AS allowed_team_ids,
+            created_at
         "#,
     )
     .bind(&next_name)
@@ -190,8 +349,12 @@ pub async fn update_board(
     .bind(next_gamification)
     .bind(board_id)
     .bind(auth.organization_id)
-    .fetch_one(&state.db)
+    .fetch_one(&mut *tx)
     .await?;
+
+    updated.allowed_team_ids = next_allowed_teams;
+
+    tx.commit().await?;
 
     Ok(Json(updated))
 }
@@ -203,12 +366,24 @@ pub async fn get_board_state(
     Query(query): Query<BoardStateQuery>,
 ) -> AppResult<Json<BoardStateResponse>> {
     let include_archived = query.include_archived.unwrap_or(false);
+    ensure_board_access(&state.db, &auth, board_id).await?;
 
     let board = sqlx::query_as::<_, Board>(
         r#"
-        SELECT id, organization_id, name, description, gamification_enabled, created_at
-        FROM boards
-        WHERE id = $1 AND organization_id = $2
+        SELECT
+            b.id, b.organization_id, b.name, b.description, b.gamification_enabled,
+            COALESCE(
+                ARRAY(
+                    SELECT bt.team_id
+                    FROM board_teams bt
+                    WHERE bt.board_id = b.id AND bt.organization_id = b.organization_id
+                    ORDER BY bt.team_id
+                ),
+                ARRAY[]::UUID[]
+            ) AS allowed_team_ids,
+            b.created_at
+        FROM boards b
+        WHERE b.id = $1 AND b.organization_id = $2
         "#,
     )
     .bind(board_id)
@@ -384,11 +559,24 @@ pub async fn get_release_notes(
     Path(board_id): Path<Uuid>,
     Query(query): Query<ReleaseNotesQuery>,
 ) -> AppResult<Json<ReleaseNotesResponse>> {
+    ensure_board_access(&state.db, &auth, board_id).await?;
+
     let board = sqlx::query_as::<_, Board>(
         r#"
-        SELECT id, organization_id, name, description, gamification_enabled, created_at
-        FROM boards
-        WHERE id = $1 AND organization_id = $2
+        SELECT
+            b.id, b.organization_id, b.name, b.description, b.gamification_enabled,
+            COALESCE(
+                ARRAY(
+                    SELECT bt.team_id
+                    FROM board_teams bt
+                    WHERE bt.board_id = b.id AND bt.organization_id = b.organization_id
+                    ORDER BY bt.team_id
+                ),
+                ARRAY[]::UUID[]
+            ) AS allowed_team_ids,
+            b.created_at
+        FROM boards b
+        WHERE b.id = $1 AND b.organization_id = $2
         "#,
     )
     .bind(board_id)

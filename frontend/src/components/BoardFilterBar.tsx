@@ -1,4 +1,4 @@
-import { Search, X } from 'lucide-react';
+import { Search, Sparkles, X } from 'lucide-react';
 import type {
   ItemType,
   OrgMember,
@@ -16,6 +16,7 @@ export interface BoardFilters {
   assigneeUserId: string; // '' | 'unassigned' | user_id
   buildVersion: string;
   includeArchived: boolean;
+  myFocus: boolean;
 }
 
 export const EMPTY_FILTERS: BoardFilters = {
@@ -27,11 +28,13 @@ export const EMPTY_FILTERS: BoardFilters = {
   assigneeUserId: '',
   buildVersion: '',
   includeArchived: false,
+  myFocus: false,
 };
 
 interface BoardFilterBarProps {
   filters: BoardFilters;
   teams: TeamWithMembers[];
+  userTeamNames: string[];
   members: OrgMember[];
   buildVersions: string[];
   searchInputRef: React.RefObject<HTMLInputElement>;
@@ -41,6 +44,7 @@ interface BoardFilterBarProps {
 export function BoardFilterBar({
   filters,
   teams,
+  userTeamNames,
   members,
   buildVersions,
   searchInputRef,
@@ -54,11 +58,36 @@ export function BoardFilterBar({
     Boolean(filters.teamId) ||
     Boolean(filters.assigneeUserId) ||
     Boolean(filters.buildVersion) ||
-    filters.includeArchived;
+    filters.includeArchived ||
+    filters.myFocus;
 
   return (
     <div className="border-b border-slate-200/70 dark:border-slate-700/60 bg-[#F8F9FA]/90 dark:bg-[#1E242B]/90">
       <div className="mx-auto flex flex-wrap items-center gap-2 max-w-[1600px] px-4 sm:px-6 py-2">
+        <button
+          type="button"
+          onClick={() => onChange({ ...filters, myFocus: !filters.myFocus })}
+          title={
+            userTeamNames.length > 0
+              ? `Show cards assigned to you or your teams (${userTeamNames.join(', ')})`
+              : 'Show cards assigned to you'
+          }
+          className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors ${
+            filters.myFocus
+              ? 'border-[#C59B27] bg-[#C59B27]/15 dark:bg-[#D4AF37]/20 text-[#8c6b12] dark:text-[#D4AF37]'
+              : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-[#2A323D] text-slate-700 dark:text-slate-200 hover:border-[#C59B27]/70'
+          }`}
+        >
+          <Sparkles className="h-3.5 w-3.5" />
+          <span>
+            {filters.myFocus
+              ? userTeamNames.length > 0
+                ? `My Focus (${userTeamNames.join(', ')})`
+                : 'My Focus'
+              : 'My Focus'}
+          </span>
+        </button>
+
         <div className="relative flex-1 min-w-[180px] max-w-xs">
           <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
           <input

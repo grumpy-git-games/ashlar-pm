@@ -213,22 +213,56 @@ pub async fn list_teams(
             });
     }
 
-    let triage_counts = sqlx::query_as::<_, TeamTriageCountRow>(
-        r#"
-        SELECT i.assignee_team_id AS team_id, COUNT(*) AS count
-        FROM items i
-        INNER JOIN columns c ON c.id = i.column_id AND c.organization_id = i.organization_id
-        WHERE i.organization_id = $1
-          AND i.assignee_team_id IS NOT NULL
-          AND i.assignee_user_id IS NULL
-          AND i.archived_at IS NULL
-          AND c.is_done_column = false
-        GROUP BY i.assignee_team_id
-        "#,
-    )
-    .bind(auth.organization_id)
-    .fetch_all(&state.db)
-    .await?;
+    let triage_counts = if auth.is_org_admin() {
+        sqlx::query_as::<_, TeamTriageCountRow>(
+            r#"
+            SELECT i.assignee_team_id AS team_id, COUNT(*) AS count
+            FROM items i
+            INNER JOIN columns c ON c.id = i.column_id AND c.organization_id = i.organization_id
+            WHERE i.organization_id = $1
+              AND i.assignee_team_id IS NOT NULL
+              AND i.assignee_user_id IS NULL
+              AND i.archived_at IS NULL
+              AND c.is_done_column = false
+            GROUP BY i.assignee_team_id
+            "#,
+        )
+        .bind(auth.organization_id)
+        .fetch_all(&state.db)
+        .await?
+    } else {
+        sqlx::query_as::<_, TeamTriageCountRow>(
+            r#"
+            SELECT i.assignee_team_id AS team_id, COUNT(*) AS count
+            FROM items i
+            INNER JOIN columns c ON c.id = i.column_id AND c.organization_id = i.organization_id
+            WHERE i.organization_id = $1
+              AND i.assignee_team_id IS NOT NULL
+              AND i.assignee_user_id IS NULL
+              AND i.archived_at IS NULL
+              AND c.is_done_column = false
+              AND (
+                  NOT EXISTS (
+                      SELECT 1 FROM board_teams bt
+                      WHERE bt.board_id = i.board_id AND bt.organization_id = i.organization_id
+                  )
+                  OR EXISTS (
+                      SELECT 1 FROM board_teams bt
+                      INNER JOIN team_members tm
+                          ON tm.team_id = bt.team_id AND tm.organization_id = bt.organization_id
+                      WHERE bt.board_id = i.board_id
+                        AND bt.organization_id = i.organization_id
+                        AND tm.user_id = $2
+                  )
+              )
+            GROUP BY i.assignee_team_id
+            "#,
+        )
+        .bind(auth.organization_id)
+        .bind(auth.user_id)
+        .fetch_all(&state.db)
+        .await?
+    };
 
     let counts_map: HashMap<Uuid, i64> = triage_counts
         .into_iter()
@@ -687,33 +721,78 @@ pub async fn list_team_triage(
         return Err(AppError::NotFound("team not found".to_string()));
     }
 
-    let items = sqlx::query_as::<_, TeamTriageItem>(
-        r#"
-        SELECT
-            i.id, i.organization_id, i.board_id, b.name AS board_name,
-            i.column_id, c.name AS column_name, i.sprint_id,
-            i.assignee_user_id, i.assignee_team_id, i.item_type, i.title,
-            i.description, i.priority, i.severity, i.build_version,
-            i.story_points, i.deal_value_cents, i.deal_contact,
-            i.position, i.feedback_count, i.created_by,
-            i.completed_at, i.archived_at, i.created_at, i.updated_at
-        FROM items i
-        INNER JOIN columns c ON c.id = i.column_id AND c.organization_id = i.organization_id
-        INNER JOIN boards b ON b.id = i.board_id AND b.organization_id = i.organization_id
-        WHERE i.organization_id = $1
-          AND i.assignee_team_id = $2
-          AND i.assignee_user_id IS NULL
-          AND i.archived_at IS NULL
-          AND c.is_done_column = false
-        ORDER BY
-            CASE i.priority WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 ELSE 3 END,
-            i.created_at ASC
-        "#,
-    )
-    .bind(auth.organization_id)
-    .bind(team_id)
-    .fetch_all(&state.db)
-    .await?;
+    let items = if auth.is_org_admin() {
+        sqlx::query_as::<_, TeamTriageItem>(
+            r#"
+            SELECT
+                i.id, i.organization_id, i.board_id, b.name AS board_name,
+                i.column_id, c.name AS column_name, i.sprint_id,
+                i.assignee_user_id, i.assignee_team_id, i.item_type, i.title,
+                i.description, i.priority, i.severity, i.build_version,
+                i.story_points, i.deal_value_cents, i.deal_contact,
+                i.position, i.feedback_count, i.created_by,
+                i.completed_at, i.archived_at, i.created_at, i.updated_at
+            FROM items i
+            INNER JOIN columns c ON c.id = i.column_id AND c.organization_id = i.organization_id
+            INNER JOIN boards b ON b.id = i.board_id AND b.organization_id = i.organization_id
+            WHERE i.organization_id = $1
+              AND i.assignee_team_id = $2
+              AND i.assignee_user_id IS NULL
+              AND i.archived_at IS NULL
+              AND c.is_done_column = false
+            ORDER BY
+                CASE i.priority WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 ELSE 3 END,
+                i.created_at ASC
+            "#,
+        )
+        .bind(auth.organization_id)
+        .bind(team_id)
+        .fetch_all(&state.db)
+        .await?
+    } else {
+        sqlx::query_as::<_, TeamTriageItem>(
+            r#"
+            SELECT
+                i.id, i.organization_id, i.board_id, b.name AS board_name,
+                i.column_id, c.name AS column_name, i.sprint_id,
+                i.assignee_user_id, i.assignee_team_id, i.item_type, i.title,
+                i.description, i.priority, i.severity, i.build_version,
+                i.story_points, i.deal_value_cents, i.deal_contact,
+                i.position, i.feedback_count, i.created_by,
+                i.completed_at, i.archived_at, i.created_at, i.updated_at
+            FROM items i
+            INNER JOIN columns c ON c.id = i.column_id AND c.organization_id = i.organization_id
+            INNER JOIN boards b ON b.id = i.board_id AND b.organization_id = i.organization_id
+            WHERE i.organization_id = $1
+              AND i.assignee_team_id = $2
+              AND i.assignee_user_id IS NULL
+              AND i.archived_at IS NULL
+              AND c.is_done_column = false
+              AND (
+                  NOT EXISTS (
+                      SELECT 1 FROM board_teams bt
+                      WHERE bt.board_id = i.board_id AND bt.organization_id = i.organization_id
+                  )
+                  OR EXISTS (
+                      SELECT 1 FROM board_teams bt
+                      INNER JOIN team_members tm
+                          ON tm.team_id = bt.team_id AND tm.organization_id = bt.organization_id
+                      WHERE bt.board_id = i.board_id
+                        AND bt.organization_id = i.organization_id
+                        AND tm.user_id = $3
+                  )
+              )
+            ORDER BY
+                CASE i.priority WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 ELSE 3 END,
+                i.created_at ASC
+            "#,
+        )
+        .bind(auth.organization_id)
+        .bind(team_id)
+        .bind(auth.user_id)
+        .fetch_all(&state.db)
+        .await?
+    };
 
     Ok(Json(items))
 }

@@ -7,7 +7,7 @@ use serde::Deserialize;
 use uuid::Uuid;
 
 use crate::{
-    auth::AuthUser,
+    auth::{ensure_board_access, AuthUser},
     error::{AppError, AppResult},
     models::{FeedbackEntry, Item},
     notifications::{handle_assignment_transition_tx, AssignmentTransition},
@@ -135,17 +135,7 @@ pub async fn create_item(
 
     let mut tx = state.db.begin().await?;
 
-    let board_exists: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM boards WHERE id = $1 AND organization_id = $2)",
-    )
-    .bind(board_id)
-    .bind(auth.organization_id)
-    .fetch_one(&mut *tx)
-    .await?;
-
-    if !board_exists {
-        return Err(AppError::NotFound("board not found".to_string()));
-    }
+    ensure_board_access(&mut *tx, &auth, board_id).await?;
 
     if let Some(sprint_id) = payload.sprint_id {
         let sprint_ok: bool = sqlx::query_scalar(
@@ -332,6 +322,10 @@ pub async fn update_item(
     .fetch_optional(&mut *tx)
     .await?
     .ok_or_else(|| AppError::NotFound("item not found".to_string()))?;
+
+    ensure_board_access(&mut *tx, &auth, existing.board_id)
+        .await
+        .map_err(|_| AppError::NotFound("item not found".to_string()))?;
 
     let next_title = match payload.title {
         Some(t) => {
@@ -589,6 +583,10 @@ pub async fn move_item(
     .await?
     .ok_or_else(|| AppError::NotFound("item not found".to_string()))?;
 
+    ensure_board_access(&mut *tx, &auth, item.board_id)
+        .await
+        .map_err(|_| AppError::NotFound("item not found".to_string()))?;
+
     let target_is_done: bool = sqlx::query_scalar(
         r#"
         SELECT is_done_column
@@ -809,17 +807,17 @@ pub async fn list_item_feedback(
     State(state): State<AppState>,
     Path(item_id): Path<Uuid>,
 ) -> AppResult<Json<Vec<FeedbackEntry>>> {
-    let item_exists: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM items WHERE id = $1 AND organization_id = $2)",
-    )
-    .bind(item_id)
-    .bind(auth.organization_id)
-    .fetch_one(&state.db)
-    .await?;
+    let board_id: Option<Uuid> =
+        sqlx::query_scalar("SELECT board_id FROM items WHERE id = $1 AND organization_id = $2")
+            .bind(item_id)
+            .bind(auth.organization_id)
+            .fetch_optional(&state.db)
+            .await?;
 
-    if !item_exists {
-        return Err(AppError::NotFound("item not found".to_string()));
-    }
+    let board_id = board_id.ok_or_else(|| AppError::NotFound("item not found".to_string()))?;
+    ensure_board_access(&state.db, &auth, board_id)
+        .await
+        .map_err(|_| AppError::NotFound("item not found".to_string()))?;
 
     let entries = sqlx::query_as::<_, FeedbackEntry>(
         r#"
@@ -845,6 +843,18 @@ pub async fn archive_item(
     Path(item_id): Path<Uuid>,
 ) -> AppResult<Json<Item>> {
     let mut tx = state.db.begin().await?;
+
+    let board_id: Option<Uuid> = sqlx::query_scalar(
+        "SELECT board_id FROM items WHERE id = $1 AND organization_id = $2 FOR UPDATE",
+    )
+    .bind(item_id)
+    .bind(auth.organization_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let board_id = board_id.ok_or_else(|| AppError::NotFound("item not found".to_string()))?;
+    ensure_board_access(&mut *tx, &auth, board_id)
+        .await
+        .map_err(|_| AppError::NotFound("item not found".to_string()))?;
 
     let item = sqlx::query_as::<_, Item>(
         r#"
@@ -880,6 +890,18 @@ pub async fn restore_item(
 ) -> AppResult<Json<Item>> {
     let mut tx = state.db.begin().await?;
 
+    let board_id: Option<Uuid> = sqlx::query_scalar(
+        "SELECT board_id FROM items WHERE id = $1 AND organization_id = $2 FOR UPDATE",
+    )
+    .bind(item_id)
+    .bind(auth.organization_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let board_id = board_id.ok_or_else(|| AppError::NotFound("item not found".to_string()))?;
+    ensure_board_access(&mut *tx, &auth, board_id)
+        .await
+        .map_err(|_| AppError::NotFound("item not found".to_string()))?;
+
     let item = sqlx::query_as::<_, Item>(
         r#"
         UPDATE items
@@ -914,9 +936,9 @@ pub async fn delete_item(
 ) -> AppResult<StatusCode> {
     let mut tx = state.db.begin().await?;
 
-    let existing: Option<(Uuid, Option<Uuid>)> = sqlx::query_as(
+    let existing: Option<(Uuid, Uuid, Option<Uuid>)> = sqlx::query_as(
         r#"
-        SELECT column_id, sprint_id
+        SELECT board_id, column_id, sprint_id
         FROM items
         WHERE id = $1 AND organization_id = $2
         FOR UPDATE
@@ -927,8 +949,12 @@ pub async fn delete_item(
     .fetch_optional(&mut *tx)
     .await?;
 
-    let (column_id, sprint_id) =
+    let (board_id, column_id, sprint_id) =
         existing.ok_or_else(|| AppError::NotFound("item not found".to_string()))?;
+
+    ensure_board_access(&mut *tx, &auth, board_id)
+        .await
+        .map_err(|_| AppError::NotFound("item not found".to_string()))?;
 
     // Return any linked feedback entries back to untriaged triage queue.
     sqlx::query(

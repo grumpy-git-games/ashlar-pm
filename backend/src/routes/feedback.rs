@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::{
-    auth::AuthUser,
+    auth::{ensure_board_access, AuthUser},
     error::{AppError, AppResult},
     models::{FeedbackEntry, Item},
     notifications::{handle_assignment_transition_tx, AssignmentTransition},
@@ -74,17 +74,7 @@ pub async fn list_feedback(
     Path(board_id): Path<Uuid>,
     Query(query): Query<ListFeedbackQuery>,
 ) -> AppResult<Json<Vec<FeedbackEntry>>> {
-    let board_exists: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM boards WHERE id = $1 AND organization_id = $2)",
-    )
-    .bind(board_id)
-    .bind(auth.organization_id)
-    .fetch_one(&state.db)
-    .await?;
-
-    if !board_exists {
-        return Err(AppError::NotFound("board not found".to_string()));
-    }
+    ensure_board_access(&state.db, &auth, board_id).await?;
 
     let entries = match query
         .status
@@ -166,17 +156,7 @@ pub async fn create_feedback(
         .filter(|s| !s.is_empty())
         .map(str::to_string);
 
-    let board_exists: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM boards WHERE id = $1 AND organization_id = $2)",
-    )
-    .bind(board_id)
-    .bind(auth.organization_id)
-    .fetch_one(&state.db)
-    .await?;
-
-    if !board_exists {
-        return Err(AppError::NotFound("board not found".to_string()));
-    }
+    ensure_board_access(&state.db, &auth, board_id).await?;
 
     let entry = sqlx::query_as::<_, FeedbackEntry>(
         r#"
@@ -260,6 +240,10 @@ pub async fn promote_feedback(
     .fetch_optional(&mut *tx)
     .await?
     .ok_or_else(|| AppError::NotFound("feedback entry not found".to_string()))?;
+
+    ensure_board_access(&mut *tx, &auth, entry.board_id)
+        .await
+        .map_err(|_| AppError::NotFound("feedback entry not found".to_string()))?;
 
     if entry.status == "linked" && entry.linked_item_id.is_some() {
         return Err(AppError::Conflict(
@@ -462,6 +446,10 @@ pub async fn link_feedback(
     .await?
     .ok_or_else(|| AppError::NotFound("feedback entry not found".to_string()))?;
 
+    ensure_board_access(&mut *tx, &auth, entry.board_id)
+        .await
+        .map_err(|_| AppError::NotFound("feedback entry not found".to_string()))?;
+
     let target_item = sqlx::query_as::<_, Item>(
         r#"
         SELECT
@@ -577,6 +565,10 @@ pub async fn dismiss_feedback(
     .fetch_optional(&mut *tx)
     .await?
     .ok_or_else(|| AppError::NotFound("feedback entry not found".to_string()))?;
+
+    ensure_board_access(&mut *tx, &auth, entry.board_id)
+        .await
+        .map_err(|_| AppError::NotFound("feedback entry not found".to_string()))?;
 
     let mut updated_item = None;
     if entry.status == "linked" {

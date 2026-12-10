@@ -16,7 +16,7 @@ use crate::{
         attach_cookie, build_session_cookie, extract_session_token, generate_session_token,
         hash_password, hash_session_token, session_expiry, AuthUser,
     },
-    demo::{DEMO_ORG_SLUG, DEMO_USER_EMAIL},
+    demo::{is_demo_email, DEMO_ORG_SLUG},
     error::{AppError, AppResult},
     events::{emit_org_event_tx, InviteDeliveryPayload, VALID_ORG_EVENT_TYPES},
     models::{
@@ -148,7 +148,7 @@ pub async fn switch_org(
     .await?
     .ok_or_else(|| AppError::Forbidden("not a member of the target organization".to_string()))?;
 
-    if auth.email == DEMO_USER_EMAIL && target.slug != DEMO_ORG_SLUG {
+    if is_demo_email(&auth.email) && target.slug != DEMO_ORG_SLUG {
         return Err(AppError::Forbidden(
             "demo user cannot switch outside Ashlar Demo Studio".to_string(),
         ));
@@ -166,7 +166,8 @@ pub async fn switch_org(
     .execute(&state.db)
     .await?;
 
-    let demo_mode = state.seed_demo_data && auth.email == DEMO_USER_EMAIL;
+    let demo_mode =
+        state.seed_demo_data && is_demo_email(&auth.email) && target.slug == DEMO_ORG_SLUG;
 
     Ok(Json(AuthResponse {
         user: UserSummary {
@@ -419,7 +420,7 @@ pub async fn create_invite(
         return Err(AppError::BadRequest("valid email is required".to_string()));
     }
 
-    if email == DEMO_USER_EMAIL && auth.organization_slug != DEMO_ORG_SLUG {
+    if is_demo_email(&email) && auth.organization_slug != DEMO_ORG_SLUG {
         return Err(AppError::Forbidden(
             "demo account cannot be invited to other organizations".to_string(),
         ));
@@ -641,7 +642,7 @@ pub async fn accept_invite(
 
     let (status, headers, user_summary) = if let Some((session_hash, session_user)) = active_session
     {
-        if session_user.email == DEMO_USER_EMAIL && invite.organization_slug != DEMO_ORG_SLUG {
+        if is_demo_email(&session_user.email) && invite.organization_slug != DEMO_ORG_SLUG {
             return Err(AppError::Forbidden(
                 "demo user cannot accept invites to other organizations".to_string(),
             ));
@@ -688,7 +689,7 @@ pub async fn accept_invite(
             },
         )
     } else {
-        if invite.email == DEMO_USER_EMAIL {
+        if is_demo_email(&invite.email) {
             return Err(AppError::Forbidden(
                 "demo account cannot accept external invitations".to_string(),
             ));
@@ -769,7 +770,9 @@ pub async fn accept_invite(
 
     tx.commit().await?;
 
-    let demo_mode = state.seed_demo_data && user_summary.email == DEMO_USER_EMAIL;
+    let demo_mode = state.seed_demo_data
+        && is_demo_email(&user_summary.email)
+        && invite.organization_slug == DEMO_ORG_SLUG;
 
     Ok((
         status,

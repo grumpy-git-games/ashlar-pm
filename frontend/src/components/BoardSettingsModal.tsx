@@ -6,21 +6,30 @@ import {
   Columns3,
   Copy,
   KeyRound,
+  Lock,
   Plus,
   Settings,
   Trash2,
   X,
 } from 'lucide-react';
 import { api, ApiError } from '../api';
-import type { Board, BoardIntakeToken, Column, OrgRole } from '../types';
+import type {
+  Board,
+  BoardIntakeToken,
+  Column,
+  OrgRole,
+  TeamWithMembers,
+} from '../types';
 
 interface BoardSettingsModalProps {
   open: boolean;
   board: Board;
   columns: Column[];
+  teams: TeamWithMembers[];
   userRole: OrgRole;
   togglingGamification: boolean;
   onToggleGamification: (enabled: boolean) => Promise<void>;
+  onUpdateAllowedTeams: (teamIds: string[]) => Promise<void>;
   onColumnsChanged: () => Promise<void>;
   onClose: () => void;
 }
@@ -29,9 +38,11 @@ export function BoardSettingsModal({
   open,
   board,
   columns,
+  teams,
   userRole,
   togglingGamification,
   onToggleGamification,
+  onUpdateAllowedTeams,
   onColumnsChanged,
   onClose,
 }: BoardSettingsModalProps) {
@@ -53,6 +64,7 @@ export function BoardSettingsModal({
     {}
   );
   const [columnBusy, setColumnBusy] = useState(false);
+  const [visibilityBusy, setVisibilityBusy] = useState(false);
 
   const [error, setError] = useState<string | null>(null);
 
@@ -86,6 +98,44 @@ export function BoardSettingsModal({
   }, [open, loadTokens, columns]);
 
   if (!open) return null;
+
+  async function handleToggleAllowedTeam(teamId: string) {
+    setVisibilityBusy(true);
+    setError(null);
+    try {
+      const current = new Set(board.allowed_team_ids ?? []);
+      if (current.has(teamId)) {
+        current.delete(teamId);
+      } else {
+        current.add(teamId);
+      }
+      await onUpdateAllowedTeams(Array.from(current));
+    } catch (err) {
+      setError(
+        err instanceof ApiError
+          ? err.message
+          : 'Failed to update board visibility'
+      );
+    } finally {
+      setVisibilityBusy(false);
+    }
+  }
+
+  async function handleMakeOrgWide() {
+    setVisibilityBusy(true);
+    setError(null);
+    try {
+      await onUpdateAllowedTeams([]);
+    } catch (err) {
+      setError(
+        err instanceof ApiError
+          ? err.message
+          : 'Failed to update board visibility'
+      );
+    } finally {
+      setVisibilityBusy(false);
+    }
+  }
 
   async function handleAddColumn(e: React.FormEvent) {
     e.preventDefault();
@@ -269,6 +319,65 @@ export function BoardSettingsModal({
             />
           </button>
         </div>
+
+        {/* Board Visibility / Team Access (Owner / Admin) */}
+        {isOrgAdmin && (
+          <div className="space-y-3 border-t border-slate-200 dark:border-slate-700 pt-5">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5">
+                <Lock className="h-4 w-4 text-[#C59B27] dark:text-[#D4AF37]" />
+                <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                  Board Visibility &amp; Team Access
+                </h3>
+              </div>
+              {board.allowed_team_ids.length > 0 && (
+                <button
+                  type="button"
+                  disabled={visibilityBusy}
+                  onClick={() => void handleMakeOrgWide()}
+                  className="text-[11px] font-medium text-[#8c6b12] dark:text-[#D4AF37] hover:underline disabled:opacity-50"
+                >
+                  Make visible to everyone
+                </button>
+              )}
+            </div>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              {board.allowed_team_ids.length === 0
+                ? 'Currently visible to all organization members. Select specific teams below to hide this board from other teams (Owners and Admins always keep access).'
+                : 'Restricted: only members of the checked teams (plus org Owners and Admins) can view or edit this board.'}
+            </p>
+            {teams.length === 0 ? (
+              <p className="text-xs text-slate-400">
+                Create teams in Workspace &amp; Teams to restrict board visibility.
+              </p>
+            ) : (
+              <div className="flex flex-wrap gap-2">
+                {teams.map((t) => {
+                  const checked = board.allowed_team_ids.includes(t.id);
+                  return (
+                    <label
+                      key={t.id}
+                      className={`inline-flex items-center gap-2 rounded-lg border px-3 py-1.5 text-xs cursor-pointer select-none transition-colors ${
+                        checked
+                          ? 'border-[#C59B27] bg-[#C59B27]/15 dark:bg-[#D4AF37]/20 text-[#8c6b12] dark:text-[#D4AF37] font-medium'
+                          : 'border-slate-200 dark:border-slate-700 bg-[#F8F9FA] dark:bg-[#1E242B] text-slate-700 dark:text-slate-200'
+                      }`}
+                    >
+                      <input
+                        type="checkbox"
+                        disabled={visibilityBusy}
+                        checked={checked}
+                        onChange={() => void handleToggleAllowedTeam(t.id)}
+                        className="h-3.5 w-3.5 rounded accent-[#C59B27]"
+                      />
+                      <span>{t.name}</span>
+                    </label>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
 
         {/* Custom Columns Manager (Owner / Admin) */}
         <div className="space-y-3 border-t border-slate-200 dark:border-slate-700 pt-5">

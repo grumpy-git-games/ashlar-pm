@@ -9,7 +9,7 @@ use sqlx::FromRow;
 use uuid::Uuid;
 
 use crate::{
-    auth::AuthUser,
+    auth::{ensure_board_access, AuthUser},
     error::{AppError, AppResult},
     events::emit_org_event_tx,
     models::ItemComment,
@@ -38,17 +38,17 @@ pub async fn list_item_comments(
     State(state): State<AppState>,
     Path(item_id): Path<Uuid>,
 ) -> AppResult<Json<Vec<ItemComment>>> {
-    let item_exists: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM items WHERE id = $1 AND organization_id = $2)",
-    )
-    .bind(item_id)
-    .bind(auth.organization_id)
-    .fetch_one(&state.db)
-    .await?;
+    let board_id: Option<Uuid> =
+        sqlx::query_scalar("SELECT board_id FROM items WHERE id = $1 AND organization_id = $2")
+            .bind(item_id)
+            .bind(auth.organization_id)
+            .fetch_optional(&state.db)
+            .await?;
 
-    if !item_exists {
-        return Err(AppError::NotFound("item not found".to_string()));
-    }
+    let board_id = board_id.ok_or_else(|| AppError::NotFound("item not found".to_string()))?;
+    ensure_board_access(&state.db, &auth, board_id)
+        .await
+        .map_err(|_| AppError::NotFound("item not found".to_string()))?;
 
     let comments = sqlx::query_as::<_, ItemComment>(
         r#"
@@ -105,6 +105,10 @@ pub async fn create_item_comment(
     .fetch_optional(&mut *tx)
     .await?
     .ok_or_else(|| AppError::NotFound("item not found".to_string()))?;
+
+    ensure_board_access(&mut *tx, &auth, item.board_id)
+        .await
+        .map_err(|_| AppError::NotFound("item not found".to_string()))?;
 
     let comment_id = Uuid::new_v4();
     let created_at = sqlx::query_scalar::<_, chrono::DateTime<chrono::Utc>>(
@@ -209,15 +213,25 @@ pub async fn delete_comment(
     State(state): State<AppState>,
     Path(comment_id): Path<Uuid>,
 ) -> AppResult<StatusCode> {
-    let author_id: Option<Option<Uuid>> = sqlx::query_scalar(
-        "SELECT author_id FROM item_comments WHERE id = $1 AND organization_id = $2",
+    let row: Option<(Option<Uuid>, Uuid)> = sqlx::query_as(
+        r#"
+        SELECT c.author_id, i.board_id
+        FROM item_comments c
+        INNER JOIN items i ON i.id = c.item_id AND i.organization_id = c.organization_id
+        WHERE c.id = $1 AND c.organization_id = $2
+        "#,
     )
     .bind(comment_id)
     .bind(auth.organization_id)
     .fetch_optional(&state.db)
     .await?;
 
-    let author_id = author_id.ok_or_else(|| AppError::NotFound("comment not found".to_string()))?;
+    let (author_id, board_id) =
+        row.ok_or_else(|| AppError::NotFound("comment not found".to_string()))?;
+
+    ensure_board_access(&state.db, &auth, board_id)
+        .await
+        .map_err(|_| AppError::NotFound("comment not found".to_string()))?;
 
     let is_author = author_id == Some(auth.user_id);
     if !is_author && !auth.is_org_admin() {
