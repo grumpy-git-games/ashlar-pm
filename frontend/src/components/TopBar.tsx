@@ -27,6 +27,7 @@ import type {
 } from '../types';
 import type { ThemePreference } from '../hooks/useTheme';
 import { BOARD_STARTER_PRESETS, type BoardStarterPreset } from '../utils/itemMeta';
+import { AshlarIcon } from './AshlarIcon';
 import { NotificationsPopover } from './NotificationsPopover';
 import type { WorkspaceTab } from './WorkspaceSettingsModal';
 
@@ -249,7 +250,7 @@ export function TopBar({
       <div className="mx-auto flex h-14 max-w-[1600px] items-center justify-between gap-2 px-4 sm:px-6">
         <div className="flex items-center gap-2.5 min-w-0">
           <div className="flex items-center gap-2 shrink-0">
-            <span className="h-2.5 w-2.5 rounded-sm bg-[#C59B27] dark:bg-[#D4AF37]" />
+            <AshlarIcon className="h-6 w-6 text-slate-800 dark:text-slate-100 shrink-0" />
             <span className="font-semibold tracking-tight text-slate-900 dark:text-slate-100">
               Ashlar
             </span>

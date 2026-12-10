@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api, ApiError } from './api';
+import { AshlarIcon } from './components/AshlarIcon';
 import { AuthScreen } from './components/AuthScreen';
 import {
   BoardFilterBar,
@@ -767,8 +768,9 @@ export default function App() {
 
   if (loadingAuth) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-[#F8F9FA] dark:bg-[#1E242B] text-sm text-slate-500 dark:text-slate-400">
-        Loading workspace…
+      <div className="min-h-screen flex flex-col items-center justify-center gap-3 bg-[#F8F9FA] dark:bg-[#1E242B] text-sm text-slate-500 dark:text-slate-400">
+        <AshlarIcon className="h-9 w-9 text-slate-700 dark:text-slate-200 animate-pulse" />
+        <span>Loading workspace…</span>
       </div>
     );
   }

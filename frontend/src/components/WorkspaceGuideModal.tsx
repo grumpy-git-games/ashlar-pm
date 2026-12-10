@@ -1,5 +1,4 @@
 import {
-  BookOpen,
   Building2,
   Crown,
   FileText,
@@ -10,6 +9,7 @@ import {
   Users,
   X,
 } from 'lucide-react';
+import { AshlarIcon } from './AshlarIcon';
 import type {
   AuthResponse,
   OrgMember,
@@ -110,8 +110,8 @@ export function WorkspaceGuideModal({
     <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/55 p-4">
       <div className="w-full max-w-3xl max-h-[90vh] flex flex-col rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#2A323D] shadow-xl overflow-hidden">
         <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-700 px-6 py-4">
-          <div className="flex items-center gap-2">
-            <BookOpen className="h-4 w-4 text-[#C59B27] dark:text-[#D4AF37]" />
+          <div className="flex items-center gap-2.5">
+            <AshlarIcon className="h-5 w-5 text-slate-800 dark:text-slate-100 shrink-0" />
             <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
               Workspace Overview &amp; How to Use Ashlar
             </h2>

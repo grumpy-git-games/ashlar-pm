@@ -1,4 +1,6 @@
 import { useEffect, useState } from 'react';
+import ashlarBannerDark from '../assets/ashlar-banner-dark.jpg';
+import ashlarBannerLight from '../assets/ashlar-banner-light.jpg';
 import { api, ApiError } from '../api';
 import type { AuthResponse } from '../types';
 
@@ -80,14 +82,22 @@ export function AuthScreen({
 
   return (
     <main className="min-h-screen flex items-center justify-center p-6 bg-[#F8F9FA] dark:bg-[#1E242B]">
-      <div className="w-full max-w-md rounded-xl border border-slate-200 dark:border-slate-700/80 bg-white dark:bg-[#2A323D] p-8 shadow-sm">
-        <div className="flex items-center gap-2.5 mb-2">
-          <span className="h-3 w-3 rounded-sm bg-[#C59B27] dark:bg-[#D4AF37]" />
-          <h1 className="text-xl font-semibold tracking-tight text-slate-900 dark:text-slate-100">
-            Ashlar
-          </h1>
+      <div className="w-full max-w-md overflow-hidden rounded-xl border border-slate-200 dark:border-slate-700/80 bg-white dark:bg-[#2A323D] shadow-sm">
+        <div className="border-b border-slate-200/80 dark:border-slate-700/80 bg-[#F8F9FA] dark:bg-[#1E242B]">
+          <img
+            src={ashlarBannerLight}
+            alt="Ashlar — Project Management"
+            className="block dark:hidden w-full h-44 object-cover object-center"
+          />
+          <img
+            src={ashlarBannerDark}
+            alt="Ashlar — Project Management"
+            className="hidden dark:block w-full h-44 object-cover object-center"
+          />
+          <h1 className="sr-only">Ashlar</h1>
         </div>
-        <p className="text-sm text-slate-600 dark:text-slate-300 mb-6">
+        <div className="p-6 sm:p-8">
+        <p className="text-center text-sm text-slate-600 dark:text-slate-300 mb-5">
           {mode === 'accept-invite'
             ? 'Accept your organization invitation to join the workspace.'
             : mode === 'login'
@@ -260,6 +270,7 @@ export function AuthScreen({
                   : 'Create workspace'}
           </button>
         </form>
+        </div>
       </div>
     </main>
   );
