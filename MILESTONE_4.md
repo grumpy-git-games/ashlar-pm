@@ -8,7 +8,7 @@ Ensure `fix/m3-hardening` is merged to `main`, then create branch `feat/mileston
   - Upgrade `boards` visibility (`'org'` vs `'restricted'`), `board_members` named-user access, and `ensure_board_access` so non-member `admin` users cannot view confidential/restricted boards (while org `owner` retains recovery access).
   - Add integration tests proving confidential HR-style board isolation against non-member admins, board category assignment/cleanup, and zero regressions on existing tests.
 
-- [ ] **Slice 2: Customizable Item Types, Per-Board Custom Fields, Due Dates & Linked Subtasks**
+- [x] **Slice 2: Customizable Item Types, Per-Board Custom Fields, Due Dates & Linked Subtasks**
   - Implement `organization_item_types` CRUD (`GET/POST/PATCH/DELETE /api/v1/item-types`) with system-type and in-use deletion protection (`409 Conflict`) and per-board `allowed_item_types` / `default_item_type` enforcement.
   - Implement `board_custom_fields` CRUD (`GET/POST/PATCH/DELETE`), deterministic Rust validation of `items.custom_fields` (`text`, `number`, `date`, `select`, `checkbox`, `required`, 20-field cap), `items.due_date`, and field-deletion key cleanup.
   - Implement `items.parent_item_id` linked subtasks (same-board validation, cycle & max-depth-3 guard, derived `subtask_total`/`subtask_done` SQL rollups in board state, and `GET /api/v1/items/:id/subtasks`).
