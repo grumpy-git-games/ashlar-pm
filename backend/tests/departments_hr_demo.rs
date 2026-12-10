@@ -402,6 +402,11 @@ async fn demo_hr_board_privacy_across_personas_and_onboarding_subtasks() {
         static_dir: None,
         seed_demo_data: true,
         trust_proxy_headers: false,
+        upload_dir: std::env::temp_dir()
+            .join(format!("ashlar-hr-demo-uploads-{}", Uuid::new_v4()))
+            .to_string_lossy()
+            .to_string(),
+        max_upload_bytes: 10_485_760,
     })
     .await
     .unwrap();

@@ -8,6 +8,7 @@ pub mod models;
 pub mod notifications;
 pub mod rate_limit;
 pub mod routes;
+pub mod storage;
 
 use std::{
     path::{Path, PathBuf},
@@ -15,6 +16,7 @@ use std::{
 };
 
 use axum::{
+    extract::DefaultBodyLimit,
     http::StatusCode,
     routing::{delete, get, patch, post},
     Json, Router,
@@ -27,10 +29,11 @@ use tower_http::{
 };
 
 use crate::{
-    config::AppConfig,
+    config::{AppConfig, DEFAULT_MAX_UPLOAD_BYTES, DEFAULT_UPLOAD_DIR},
     events::{InviteDelivery, NoopInviteDelivery},
     notifications::{InAppDbSink, NotificationSink},
     rate_limit::IntakeRateLimiter,
+    storage::{AttachmentStorage, LocalFsStorage},
 };
 
 #[derive(Clone)]
@@ -42,6 +45,8 @@ pub struct AppState {
     pub trust_proxy_headers: bool,
     pub invite_delivery: Arc<dyn InviteDelivery>,
     pub notification_sink: Arc<dyn NotificationSink>,
+    pub attachment_storage: Arc<dyn AttachmentStorage>,
+    pub max_upload_bytes: usize,
 }
 
 impl AppState {
@@ -54,6 +59,8 @@ impl AppState {
             trust_proxy_headers: false,
             invite_delivery: Arc::new(NoopInviteDelivery),
             notification_sink: Arc::new(InAppDbSink),
+            attachment_storage: Arc::new(LocalFsStorage::new(DEFAULT_UPLOAD_DIR)),
+            max_upload_bytes: DEFAULT_MAX_UPLOAD_BYTES,
         }
     }
 
@@ -69,6 +76,16 @@ impl AppState {
 
     pub fn with_trust_proxy_headers(mut self, trust: bool) -> Self {
         self.trust_proxy_headers = trust;
+        self
+    }
+
+    pub fn with_attachment_storage(mut self, storage: Arc<dyn AttachmentStorage>) -> Self {
+        self.attachment_storage = storage;
+        self
+    }
+
+    pub fn with_max_upload_bytes(mut self, max_bytes: usize) -> Self {
+        self.max_upload_bytes = max_bytes;
         self
     }
 }
@@ -96,6 +113,7 @@ pub fn build_router(state: AppState) -> Router {
 }
 
 pub fn build_router_with_static(state: AppState, static_dir: Option<&Path>) -> Router {
+    let upload_body_limit = state.max_upload_bytes.saturating_add(1_048_576);
     let api_router = Router::new()
         .route("/health", get(routes::health::health_check))
         .route("/auth/register", post(routes::auth::register))
@@ -195,6 +213,12 @@ pub fn build_router_with_static(state: AppState, static_dir: Option<&Path>) -> R
             post(routes::board_messages::promote_board_message),
         )
         .route(
+            "/board-messages/{id}/attachments",
+            get(routes::attachments::list_board_message_attachments)
+                .post(routes::attachments::upload_board_message_attachment)
+                .layer(DefaultBodyLimit::max(upload_body_limit)),
+        )
+        .route(
             "/boards/{id}/custom-fields",
             get(routes::custom_fields::list_board_custom_fields)
                 .post(routes::custom_fields::create_board_custom_field),
@@ -233,6 +257,20 @@ pub fn build_router_with_static(state: AppState, static_dir: Option<&Path>) -> R
         .route(
             "/items/{id}/watch",
             post(routes::comments::watch_item).delete(routes::comments::unwatch_item),
+        )
+        .route(
+            "/items/{id}/attachments",
+            get(routes::attachments::list_item_attachments)
+                .post(routes::attachments::upload_item_attachment)
+                .layer(DefaultBodyLimit::max(upload_body_limit)),
+        )
+        .route(
+            "/attachments/{id}/download",
+            get(routes::attachments::download_attachment),
+        )
+        .route(
+            "/attachments/{id}",
+            delete(routes::attachments::delete_attachment),
         )
         .route(
             "/items/{id}/comments",
@@ -313,7 +351,9 @@ pub async fn create_app(config: &AppConfig) -> Result<Router, Box<dyn std::error
 
     let state = AppState::new(db, config.session_secret.clone())
         .with_seed_demo_data(config.seed_demo_data)
-        .with_trust_proxy_headers(config.trust_proxy_headers);
+        .with_trust_proxy_headers(config.trust_proxy_headers)
+        .with_attachment_storage(Arc::new(LocalFsStorage::new(&config.upload_dir)))
+        .with_max_upload_bytes(config.max_upload_bytes);
 
     let static_path = config.static_dir.as_deref().map(Path::new);
     if let Some(path) = static_path {

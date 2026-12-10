@@ -49,6 +49,10 @@ pub async fn reset_demo(
     }
 
     let boards_seeded = reset_demo_workspace(&state.db, auth.organization_id, auth.user_id).await?;
+    state
+        .attachment_storage
+        .delete_org_prefix(auth.organization_id)
+        .await?;
 
     Ok(Json(DemoResetResponse {
         status: "reset",

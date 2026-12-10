@@ -13,7 +13,7 @@ Ensure `fix/m4-hardening` is merged to `main`, then create branch `feat/mileston
   - Emit `board.message_posted` and `item.mentioned` notifications/events respecting board confidentiality and user preferences.
   - Extend `"Ashlar Demo Studio"` seed with sample board notes, threaded replies, and an edited comment revision trail across Game Dev and HR boards; add full integration tests.
 
-- [ ] **Slice 3: Self-Hosted File & Screenshot Attachments (`attachments`)**
+- [x] **Slice 3: Self-Hosted File & Screenshot Attachments (`attachments`)**
   - Enable `axum`'s `multipart` feature, add `UPLOAD_DIR` and `MAX_UPLOAD_BYTES` to `AppConfig` / `.env.example` / `docker-compose.yml` (`ashlar_uploads` volume), and implement the thin `AttachmentStorage` trait (`LocalFsStorage` using UUID disk keys + SHA-256 checksums).
   - Implement `GET/POST /api/v1/items/:id/attachments`, `GET/POST /api/v1/board-messages/:id/attachments`, authenticated `GET /api/v1/attachments/:id/download` (`X-Content-Type-Options: nosniff`, safe MIME allowlist blocking HTML/SVG/executables), and audit-safe soft-delete `DELETE /api/v1/attachments/:id`.
   - Add integration tests verifying MIME/size rejection (`400`/`413`), path-traversal safety, confidential HR attachment download blocking, and audit-safe soft-delete preservation.
