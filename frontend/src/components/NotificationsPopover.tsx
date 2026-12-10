@@ -16,6 +16,8 @@ const EVENT_LABEL: Record<NotificationEventType, string> = {
   'item.assigned': 'Assigned',
   'team.leader_assigned': 'Team Lead',
   'item.comment_added': 'Comment',
+  'item.mentioned': 'Mention',
+  'board.message_posted': 'Discussion',
 };
 
 function relativeTime(iso: string): string {

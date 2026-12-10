@@ -33,7 +33,9 @@ export type NotificationEventType =
   | 'team.task_unassigned'
   | 'item.assigned'
   | 'team.leader_assigned'
-  | 'item.comment_added';
+  | 'item.comment_added'
+  | 'item.mentioned'
+  | 'board.message_posted';
 
 export interface UserSummary {
   id: string;
@@ -366,7 +368,98 @@ export interface ItemComment {
   author_display_name: string | null;
   author_email: string | null;
   body: string;
+  edited_at: string | null;
+  deleted_at: string | null;
+  deleted_by: string | null;
+  is_deleted: boolean;
   created_at: string;
+}
+
+export interface ItemWatcher {
+  user_id: string;
+  display_name: string;
+  email: string;
+  created_at: string;
+}
+
+export interface ItemWatchersResponse {
+  item_id: string;
+  is_watching: boolean;
+  watchers: ItemWatcher[];
+}
+
+export interface AttachmentRecord {
+  id: string;
+  organization_id: string;
+  board_id: string;
+  item_id: string | null;
+  board_message_id: string | null;
+  uploaded_by: string | null;
+  uploaded_by_display_name: string | null;
+  original_filename: string;
+  content_type: string;
+  size_bytes: number;
+  sha256: string;
+  deleted_at: string | null;
+  deleted_by: string | null;
+  created_at: string;
+}
+
+export interface CommunicationRevision {
+  seq: number;
+  id: string;
+  organization_id: string;
+  board_id: string;
+  entity_type: 'item_comment' | 'board_message';
+  entity_id: string;
+  item_id: string | null;
+  action: 'created' | 'edited' | 'deleted';
+  actor_user_id: string | null;
+  actor_display_name: string | null;
+  actor_email: string | null;
+  previous_body: string | null;
+  new_body: string | null;
+  reason: string | null;
+  created_at: string;
+}
+
+export interface CommunicationAuditResponse {
+  board_id: string;
+  revisions: CommunicationRevision[];
+  deleted_attachments: AttachmentRecord[];
+  next_after_seq: number;
+}
+
+export interface BoardMessage {
+  id: string;
+  organization_id: string;
+  board_id: string;
+  parent_message_id: string | null;
+  author_id: string | null;
+  author_display_name: string | null;
+  author_email: string | null;
+  title: string | null;
+  body: string;
+  is_pinned: boolean;
+  promoted_item_id: string | null;
+  edited_at: string | null;
+  deleted_at: string | null;
+  deleted_by: string | null;
+  is_deleted: boolean;
+  created_at: string;
+}
+
+export interface BoardMessageWithAttachments extends BoardMessage {
+  attachments: AttachmentRecord[];
+}
+
+export interface BoardMessageThread extends BoardMessageWithAttachments {
+  replies: BoardMessageWithAttachments[];
+}
+
+export interface PromoteBoardMessageResponse {
+  message: BoardMessage;
+  item: Item;
 }
 
 export interface ReleaseNotesTypeGroup {

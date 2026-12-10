@@ -79,7 +79,15 @@ const EVENT_DESCRIPTIONS: Record<
   },
   'item.comment_added': {
     label: 'Card Comment Added',
-    desc: 'Notify when someone comments on a card you own or lead.',
+    desc: 'Notify when someone comments on a card you own, watch, or lead.',
+  },
+  'item.mentioned': {
+    label: 'Direct @Mention',
+    desc: 'Notify when someone @mentions you or your team in a comment or board note.',
+  },
+  'board.message_posted': {
+    label: 'Board Discussion Note',
+    desc: 'Notify when a note or reply is posted in a board discussion you can access.',
   },
 };
 

@@ -1,28 +1,38 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Archive,
   ArchiveRestore,
   ArrowUpRight,
+  Bell,
+  BellOff,
   CheckCircle2,
   Circle,
+  Download,
+  FileText,
   Inbox,
   Link2,
   ListChecks,
   MessageSquare,
+  Paperclip,
+  Pencil,
   Plus,
   Send,
   Trash2,
   Unlink,
+  Upload,
   X,
 } from 'lucide-react';
 import { api, ApiError } from '../api';
 import type {
+  AttachmentRecord,
+  Board,
   BoardCustomField,
   Column,
   FeedbackEntry,
   Item,
   ItemComment,
   ItemType,
+  ItemWatchersResponse,
   OrganizationItemType,
   OrgMember,
   OrgRole,
@@ -32,7 +42,16 @@ import type {
   SubtasksResponse,
   TeamWithMembers,
 } from '../types';
-import { resolveItemTypeMeta } from '../utils/itemMeta';
+import { canUserManageBoard, resolveItemTypeMeta } from '../utils/itemMeta';
+import {
+  formatBytes,
+  isImageContentType,
+  SafeMarkdown,
+} from '../utils/safeMarkdown';
+import {
+  MentionTextarea,
+  resolveMentionsFromBody,
+} from './MentionTextarea';
 
 export interface ItemFormValues {
   column_id: string;
@@ -56,6 +75,7 @@ export interface ItemFormValues {
 interface ItemModalProps {
   open: boolean;
   boardId: string;
+  board?: Board | null;
   columns: Column[];
   boardItems: Item[];
   itemTypes: OrganizationItemType[];
@@ -80,6 +100,7 @@ interface ItemModalProps {
 export function ItemModal({
   open,
   boardId,
+  board,
   columns,
   boardItems,
   itemTypes,
@@ -124,13 +145,24 @@ export function ItemModal({
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  // Card depth state (comments, linked feedback, and subtasks when editing)
+  // Card depth state (comments, watchers, attachments, linked feedback, and subtasks when editing)
   const [comments, setComments] = useState<ItemComment[]>([]);
+  const [watchersData, setWatchersData] = useState<ItemWatchersResponse | null>(null);
+  const [watchBusy, setWatchBusy] = useState(false);
+  const [attachments, setAttachments] = useState<AttachmentRecord[]>([]);
+  const [uploadingAttachment, setUploadingAttachment] = useState(false);
+  const [dragOverFiles, setDragOverFiles] = useState(false);
+  const [deletingAttId, setDeletingAttId] = useState<string | null>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
   const [linkedFeedback, setLinkedFeedback] = useState<FeedbackEntry[]>([]);
   const [subtasksData, setSubtasksData] = useState<SubtasksResponse | null>(null);
   const [loadingExtras, setLoadingExtras] = useState(false);
   const [commentBody, setCommentBody] = useState('');
   const [postingComment, setPostingComment] = useState(false);
+  const [editingCommentId, setEditingCommentId] = useState<string | null>(null);
+  const [editingCommentBody, setEditingCommentBody] = useState('');
+  const [savingCommentEdit, setSavingCommentEdit] = useState(false);
 
   // Inline quick-add & link-existing subtask state
   const [newSubTitle, setNewSubTitle] = useState('');
@@ -139,8 +171,13 @@ export function ItemModal({
   const [linkSubItemId, setLinkSubItemId] = useState('');
   const [subtaskBusy, setSubtaskBusy] = useState(false);
 
-  const isOrgAdmin =
-    currentUserRole === 'owner' || currentUserRole === 'admin';
+  const canManageBoard = useMemo(
+    () =>
+      board
+        ? canUserManageBoard(board, teams, currentUserId, currentUserRole)
+        : currentUserRole === 'owner' || currentUserRole === 'admin',
+    [board, teams, currentUserId, currentUserRole]
+  );
 
   const typeMeta = useMemo(
     () => resolveItemTypeMeta(itemType, itemTypes),
@@ -150,18 +187,24 @@ export function ItemModal({
   const loadItemExtras = useCallback(async (itemId: string) => {
     setLoadingExtras(true);
     try {
-      const [commentList, fbList, subRes] = await Promise.all([
+      const [commentList, fbList, subRes, watchRes, attList] = await Promise.all([
         api.listItemComments(itemId),
         api.listItemFeedback(itemId),
         api.listItemSubtasks(itemId),
+        api.listItemWatchers(itemId),
+        api.listItemAttachments(itemId),
       ]);
       setComments(commentList);
       setLinkedFeedback(fbList);
       setSubtasksData(subRes);
+      setWatchersData(watchRes);
+      setAttachments(attList);
     } catch {
       setComments([]);
       setLinkedFeedback([]);
       setSubtasksData(null);
+      setWatchersData(null);
+      setAttachments([]);
     } finally {
       setLoadingExtras(false);
     }
@@ -172,6 +215,8 @@ export function ItemModal({
     setError(null);
     setConfirmDelete(false);
     setCommentBody('');
+    setEditingCommentId(null);
+    setEditingCommentBody('');
     setNewSubTitle('');
     setNewSubUserId('');
     setNewSubTeamId('');
@@ -222,6 +267,8 @@ export function ItemModal({
       setComments([]);
       setLinkedFeedback([]);
       setSubtasksData(null);
+      setWatchersData(null);
+      setAttachments([]);
     }
   }, [
     open,
@@ -444,18 +491,83 @@ export function ItemModal({
     }
   }
 
-  async function handlePostComment(e: React.FormEvent) {
-    e.preventDefault();
+  async function handleToggleWatch() {
+    if (!editingItem || watchBusy) return;
+    setWatchBusy(true);
+    setError(null);
+    try {
+      if (watchersData?.is_watching) {
+        await api.unwatchItem(editingItem.id);
+        const refreshed = await api.listItemWatchers(editingItem.id);
+        setWatchersData(refreshed);
+      } else {
+        const updated = await api.watchItem(editingItem.id);
+        setWatchersData(updated);
+      }
+    } catch (err) {
+      setError(
+        err instanceof ApiError ? err.message : 'Failed to update watch status'
+      );
+    } finally {
+      setWatchBusy(false);
+    }
+  }
+
+  async function handleUploadFiles(files: FileList | File[] | null) {
+    if (!editingItem || !files) return;
+    const list = Array.from(files);
+    if (list.length === 0) return;
+    setUploadingAttachment(true);
+    setError(null);
+    try {
+      for (const file of list) {
+        const uploaded = await api.uploadItemAttachment(editingItem.id, file);
+        setAttachments((prev) => [...prev, uploaded]);
+      }
+    } catch (err) {
+      setError(
+        err instanceof ApiError ? err.message : 'Failed to upload attachment'
+      );
+    } finally {
+      setUploadingAttachment(false);
+    }
+  }
+
+  async function handleDeleteAttachment(attId: string) {
+    setDeletingAttId(attId);
+    setError(null);
+    try {
+      await api.deleteAttachment(attId);
+      setAttachments((prev) => prev.filter((a) => a.id !== attId));
+    } catch (err) {
+      setError(
+        err instanceof ApiError ? err.message : 'Failed to delete attachment'
+      );
+    } finally {
+      setDeletingAttId(null);
+    }
+  }
+
+  async function handlePostComment(e?: React.FormEvent) {
+    e?.preventDefault();
     if (!editingItem || !commentBody.trim()) return;
     setPostingComment(true);
     setError(null);
     try {
-      const created = await api.createItemComment(
-        editingItem.id,
-        commentBody.trim()
-      );
+      const mentions = resolveMentionsFromBody(commentBody, members, teams);
+      const created = await api.createItemComment(editingItem.id, {
+        body: commentBody.trim(),
+        ...mentions,
+      });
       setComments((prev) => [...prev, created]);
       setCommentBody('');
+      // Refresh watchers too because commenting auto-subscribes the author.
+      const refreshedWatchers = await api
+        .listItemWatchers(editingItem.id)
+        .catch(() => null);
+      if (refreshedWatchers) {
+        setWatchersData(refreshedWatchers);
+      }
       if (onMutated) {
         await onMutated();
       }
@@ -466,11 +578,45 @@ export function ItemModal({
     }
   }
 
+  async function handleSaveCommentEdit(commentId: string) {
+    if (!editingCommentBody.trim()) return;
+    setSavingCommentEdit(true);
+    setError(null);
+    try {
+      const updated = await api.updateComment(
+        commentId,
+        editingCommentBody.trim()
+      );
+      setComments((prev) =>
+        prev.map((c) => (c.id === commentId ? updated : c))
+      );
+      setEditingCommentId(null);
+      setEditingCommentBody('');
+    } catch (err) {
+      setError(
+        err instanceof ApiError ? err.message : 'Failed to edit comment'
+      );
+    } finally {
+      setSavingCommentEdit(false);
+    }
+  }
+
   async function handleDeleteComment(commentId: string) {
     setError(null);
     try {
       await api.deleteComment(commentId);
-      setComments((prev) => prev.filter((c) => c.id !== commentId));
+      setComments((prev) =>
+        prev.map((c) =>
+          c.id === commentId
+            ? {
+                ...c,
+                body: '',
+                is_deleted: true,
+                deleted_at: new Date().toISOString(),
+              }
+            : c
+        )
+      );
     } catch (err) {
       setError(
         err instanceof ApiError ? err.message : 'Failed to delete comment'
@@ -527,13 +673,48 @@ export function ItemModal({
               </span>
             )}
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-[#1E242B] dark:hover:text-slate-200"
-          >
-            <X className="h-4 w-4" />
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            {editingItem && (
+              <button
+                type="button"
+                disabled={watchBusy}
+                onClick={() => void handleToggleWatch()}
+                title={
+                  watchersData?.is_watching
+                    ? 'Stop watching card comments'
+                    : 'Watch card for comment notifications'
+                }
+                className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors disabled:opacity-50 ${
+                  watchersData?.is_watching
+                    ? 'border-[#C59B27] bg-[#C59B27]/15 dark:bg-[#D4AF37]/20 text-[#8c6b12] dark:text-[#D4AF37]'
+                    : 'border-slate-300 dark:border-slate-600 bg-white dark:bg-[#1E242B] text-slate-600 dark:text-slate-300 hover:border-[#C59B27]'
+                }`}
+              >
+                {watchersData?.is_watching ? (
+                  <>
+                    <Bell className="h-3.5 w-3.5" />
+                    <span>
+                      Watching ({watchersData.watchers.length})
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    <BellOff className="h-3.5 w-3.5" />
+                    <span>
+                      Watch ({watchersData?.watchers.length ?? 0})
+                    </span>
+                  </>
+                )}
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onClose}
+              className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-[#1E242B] dark:hover:text-slate-200"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
         </div>
 
         <div className="flex-1 overflow-y-auto px-6 py-5 space-y-6">
@@ -1179,6 +1360,135 @@ export function ItemModal({
             </div>
           )}
 
+          {/* Self-Hosted Attachments */}
+          {editingItem && (
+            <div className="border-t border-slate-200 dark:border-slate-700 pt-5 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5">
+                  <Paperclip className="h-3.5 w-3.5 text-[#C59B27] dark:text-[#D4AF37]" />
+                  <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                    Attachments ({attachments.length})
+                  </h3>
+                </div>
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  multiple
+                  accept="image/png,image/jpeg,image/webp,image/gif,application/pdf,text/plain,text/csv,application/json,application/zip,.png,.jpg,.jpeg,.webp,.gif,.pdf,.txt,.csv,.json,.zip"
+                  className="hidden"
+                  onChange={(e) => {
+                    void handleUploadFiles(e.target.files);
+                    e.target.value = '';
+                  }}
+                />
+                <button
+                  type="button"
+                  disabled={uploadingAttachment}
+                  onClick={() => fileInputRef.current?.click()}
+                  className="inline-flex items-center gap-1 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-[#1E242B] hover:border-[#C59B27] px-2.5 py-1 text-[11px] font-medium text-slate-700 dark:text-slate-200 disabled:opacity-50"
+                >
+                  <Upload className="h-3 w-3" />
+                  {uploadingAttachment ? 'Uploading…' : 'Upload File'}
+                </button>
+              </div>
+
+              <div
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  setDragOverFiles(true);
+                }}
+                onDragLeave={() => setDragOverFiles(false)}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  setDragOverFiles(false);
+                  void handleUploadFiles(e.dataTransfer.files);
+                }}
+                className={`rounded-lg border border-dashed px-3 py-2.5 text-center text-[11px] transition-colors ${
+                  dragOverFiles
+                    ? 'border-[#C59B27] bg-[#C59B27]/10 text-[#8c6b12] dark:text-[#D4AF37]'
+                    : 'border-slate-300 dark:border-slate-700 text-slate-500 dark:text-slate-400'
+                }`}
+              >
+                Drop screenshots, PDFs, or logs here (PNG, JPG, WebP, GIF, PDF, TXT, CSV, JSON, ZIP)
+              </div>
+
+              {attachments.length > 0 && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  {attachments.map((att) => {
+                    const isImg = isImageContentType(att.content_type);
+                    const dlUrl = api.attachmentDownloadUrl(att.id);
+                    const canDeleteAtt =
+                      canManageBoard || att.uploaded_by === currentUserId;
+                    return (
+                      <div
+                        key={att.id}
+                        className="flex items-center gap-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-[#F8F9FA] dark:bg-[#1E242B] p-2"
+                      >
+                        {isImg ? (
+                          <a
+                            href={dlUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="block h-11 w-11 shrink-0 overflow-hidden rounded border border-slate-200 dark:border-slate-700"
+                          >
+                            <img
+                              src={dlUrl}
+                              alt={att.original_filename}
+                              className="h-full w-full object-cover"
+                            />
+                          </a>
+                        ) : (
+                          <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded bg-slate-200/80 dark:bg-[#2A323D] text-slate-600 dark:text-slate-300">
+                            <FileText className="h-4 w-4" />
+                          </span>
+                        )}
+
+                        <div className="min-w-0 flex-1">
+                          <a
+                            href={dlUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="block truncate text-xs font-medium text-slate-800 dark:text-slate-100 hover:underline"
+                          >
+                            {att.original_filename}
+                          </a>
+                          <p className="text-[10px] text-slate-400 truncate">
+                            {formatBytes(att.size_bytes)}
+                            {att.uploaded_by_display_name
+                              ? ` · ${att.uploaded_by_display_name}`
+                              : ''}
+                          </p>
+                        </div>
+
+                        <div className="flex items-center gap-1 shrink-0">
+                          <a
+                            href={dlUrl}
+                            download={att.original_filename}
+                            title="Download"
+                            className="rounded p-1 text-slate-400 hover:text-[#8c6b12] dark:hover:text-[#D4AF37]"
+                          >
+                            <Download className="h-3.5 w-3.5" />
+                          </a>
+                          {canDeleteAtt && (
+                            <button
+                              type="button"
+                              disabled={deletingAttId === att.id}
+                              onClick={() => void handleDeleteAttachment(att.id)}
+                              title="Remove attachment"
+                              className="rounded p-1 text-slate-400 hover:text-red-500 disabled:opacity-40"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+
           {/* Comments Thread */}
           {editingItem && (
             <div className="border-t border-slate-200 dark:border-slate-700 pt-5 space-y-3">
@@ -1198,22 +1508,44 @@ export function ItemModal({
                   </p>
                 ) : (
                   comments.map((c) => {
+                    const isAuthor = c.author_id === currentUserId;
                     const canDelete =
-                      isOrgAdmin || c.author_id === currentUserId;
+                      !c.is_deleted && (canManageBoard || isAuthor);
+                    const isEditingThis = editingCommentId === c.id;
                     return (
                       <div
                         key={c.id}
                         className="rounded-lg border border-slate-200 dark:border-slate-700 bg-[#F8F9FA] dark:bg-[#1E242B] px-3 py-2"
                       >
                         <div className="flex items-center justify-between gap-2 mb-1">
-                          <span className="text-[11px] font-semibold text-slate-800 dark:text-slate-200">
-                            {c.author_display_name ?? 'Former member'}
-                          </span>
-                          <div className="flex items-center gap-2">
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <span className="text-[11px] font-semibold text-slate-800 dark:text-slate-200 truncate">
+                              {c.author_display_name ?? 'Former member'}
+                            </span>
+                            {c.edited_at && !c.is_deleted && (
+                              <span className="text-[10px] italic text-slate-400">
+                                (edited)
+                              </span>
+                            )}
+                          </div>
+                          <div className="flex items-center gap-2 shrink-0">
                             <span className="text-[10px] text-slate-400">
                               {new Date(c.created_at).toLocaleString()}
                             </span>
-                            {canDelete && (
+                            {!c.is_deleted && isAuthor && !isEditingThis && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setEditingCommentId(c.id);
+                                  setEditingCommentBody(c.body);
+                                }}
+                                title="Edit comment"
+                                className="text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+                              >
+                                <Pencil className="h-3 w-3" />
+                              </button>
+                            )}
+                            {canDelete && !isEditingThis && (
                               <button
                                 type="button"
                                 onClick={() => void handleDeleteComment(c.id)}
@@ -1225,32 +1557,85 @@ export function ItemModal({
                             )}
                           </div>
                         </div>
-                        <p className="text-xs text-slate-700 dark:text-slate-300 whitespace-pre-wrap">
-                          {c.body}
-                        </p>
+
+                        {c.is_deleted ? (
+                          <p className="text-xs italic text-slate-400 dark:text-slate-500">
+                            [Message removed]
+                          </p>
+                        ) : isEditingThis ? (
+                          <div className="space-y-1.5 mt-1">
+                            <MentionTextarea
+                              value={editingCommentBody}
+                              onChange={setEditingCommentBody}
+                              board={board}
+                              members={members}
+                              teams={teams}
+                              rows={2}
+                              autoFocus
+                              disabled={savingCommentEdit}
+                            />
+                            <div className="flex justify-end gap-2">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setEditingCommentId(null);
+                                  setEditingCommentBody('');
+                                }}
+                                className="text-[11px] text-slate-500 hover:text-slate-800 dark:text-slate-400"
+                              >
+                                Cancel
+                              </button>
+                              <button
+                                type="button"
+                                disabled={
+                                  savingCommentEdit ||
+                                  !editingCommentBody.trim()
+                                }
+                                onClick={() => void handleSaveCommentEdit(c.id)}
+                                className="rounded bg-[#C59B27] dark:bg-[#D4AF37] px-2.5 py-0.5 text-[11px] font-semibold text-slate-950 disabled:opacity-50"
+                              >
+                                {savingCommentEdit ? 'Saving…' : 'Save'}
+                              </button>
+                            </div>
+                          </div>
+                        ) : (
+                          <SafeMarkdown
+                            text={c.body}
+                            members={members}
+                            teams={teams}
+                          />
+                        )}
                       </div>
                     );
                   })
                 )}
               </div>
 
-              <form onSubmit={handlePostComment} className="flex gap-2">
-                <input
-                  type="text"
-                  maxLength={4000}
+              <form onSubmit={(e) => void handlePostComment(e)} className="space-y-2">
+                <MentionTextarea
                   value={commentBody}
-                  onChange={(e) => setCommentBody(e.target.value)}
-                  placeholder="Write a comment…"
-                  className="flex-1 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-[#1E242B] px-3 py-1.5 text-xs text-slate-900 dark:text-slate-100 focus:border-[#C59B27] focus:outline-none"
+                  onChange={setCommentBody}
+                  onSubmit={() => void handlePostComment()}
+                  board={board}
+                  members={members}
+                  teams={teams}
+                  rows={2}
+                  disabled={postingComment}
+                  placeholder="Write a comment… type @ to mention a teammate or team"
                 />
-                <button
-                  type="submit"
-                  disabled={postingComment || !commentBody.trim()}
-                  className="inline-flex items-center gap-1 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-[#1E242B] hover:border-[#C59B27] px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 disabled:opacity-50"
-                >
-                  <Send className="h-3.5 w-3.5" />
-                  Post
-                </button>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[10px] text-slate-400">
+                    Markdown &amp; @mentions supported · Enter to post
+                  </span>
+                  <button
+                    type="submit"
+                    disabled={postingComment || !commentBody.trim()}
+                    className="inline-flex items-center gap-1 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-[#1E242B] hover:border-[#C59B27] px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 disabled:opacity-50"
+                  >
+                    <Send className="h-3.5 w-3.5" />
+                    {postingComment ? 'Posting…' : 'Post'}
+                  </button>
+                </div>
               </form>
             </div>
           )}

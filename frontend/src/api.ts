@@ -1,14 +1,18 @@
 import type {
   AccentColor,
+  AttachmentRecord,
   AuthResponse,
   Board,
   BoardCategory,
   BoardCustomField,
   BoardIntakeToken,
+  BoardMessage,
+  BoardMessageThread,
   BoardStateResponse,
   BoardVisibility,
   BurndownResponse,
   Column,
+  CommunicationAuditResponse,
   CreateCustomFieldInput,
   CreateIntakeTokenResponse,
   CreateInviteResponse,
@@ -20,6 +24,7 @@ import type {
   ItemComment,
   ItemType,
   ItemTypeIconName,
+  ItemWatchersResponse,
   ListNotificationsResponse,
   NotificationEventType,
   NotificationPreference,
@@ -30,6 +35,7 @@ import type {
   OrgMember,
   OrgRole,
   Priority,
+  PromoteBoardMessageResponse,
   ReleaseNotesResponse,
   Severity,
   Sprint,
@@ -81,6 +87,35 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
       data && typeof data === 'object' && 'error' in data && typeof data.error === 'string'
         ? data.error
         : `Request failed (${res.status})`;
+    throw new ApiError(res.status, message);
+  }
+
+  return data as T;
+}
+
+async function uploadMultipart<T>(path: string, file: File): Promise<T> {
+  const form = new FormData();
+  form.append('file', file, file.name);
+  const res = await fetch(path, {
+    method: 'POST',
+    credentials: 'same-origin',
+    body: form,
+  });
+
+  const text = await res.text();
+  let data: unknown = null;
+  if (text) {
+    try {
+      data = JSON.parse(text);
+    } catch {
+      data = null;
+    }
+  }
+  if (!res.ok) {
+    const message =
+      data && typeof data === 'object' && 'error' in data && typeof data.error === 'string'
+        ? data.error
+        : `Upload failed (${res.status})`;
     throw new ApiError(res.status, message);
   }
 
@@ -539,16 +574,168 @@ export const api = {
   listItemComments(itemId: string): Promise<ItemComment[]> {
     return request<ItemComment[]>(`/api/v1/items/${itemId}/comments`);
   },
-  createItemComment(itemId: string, body: string): Promise<ItemComment> {
+  createItemComment(
+    itemId: string,
+    payload:
+      | string
+      | {
+          body: string;
+          mentioned_user_ids?: string[];
+          mentioned_team_ids?: string[];
+        }
+  ): Promise<ItemComment> {
+    const bodyObj = typeof payload === 'string' ? { body: payload } : payload;
     return request<ItemComment>(`/api/v1/items/${itemId}/comments`, {
       method: 'POST',
+      body: JSON.stringify(bodyObj),
+    });
+  },
+  updateComment(commentId: string, body: string): Promise<ItemComment> {
+    return request<ItemComment>(`/api/v1/comments/${commentId}`, {
+      method: 'PATCH',
       body: JSON.stringify({ body }),
     });
   },
-  deleteComment(commentId: string): Promise<void> {
+  deleteComment(commentId: string, reason?: string): Promise<void> {
     return request<void>(`/api/v1/comments/${commentId}`, {
       method: 'DELETE',
+      body: reason ? JSON.stringify({ reason }) : undefined,
     });
+  },
+
+  // Card Watchers
+  listItemWatchers(itemId: string): Promise<ItemWatchersResponse> {
+    return request<ItemWatchersResponse>(`/api/v1/items/${itemId}/watchers`);
+  },
+  watchItem(itemId: string): Promise<ItemWatchersResponse> {
+    return request<ItemWatchersResponse>(`/api/v1/items/${itemId}/watch`, {
+      method: 'POST',
+    });
+  },
+  unwatchItem(itemId: string): Promise<void> {
+    return request<void>(`/api/v1/items/${itemId}/watch`, {
+      method: 'DELETE',
+    });
+  },
+
+  // Communication Audit Log
+  getBoardCommunicationAudit(
+    boardId: string,
+    params?: {
+      entity_type?: 'item_comment' | 'board_message';
+      entity_id?: string;
+      actor_user_id?: string;
+      after_seq?: number;
+      limit?: number;
+    }
+  ): Promise<CommunicationAuditResponse> {
+    const sp = new URLSearchParams();
+    if (params?.entity_type) sp.set('entity_type', params.entity_type);
+    if (params?.entity_id) sp.set('entity_id', params.entity_id);
+    if (params?.actor_user_id) sp.set('actor_user_id', params.actor_user_id);
+    if (params?.after_seq !== undefined) {
+      sp.set('after_seq', String(params.after_seq));
+    }
+    if (params?.limit !== undefined) sp.set('limit', String(params.limit));
+    const qs = sp.toString() ? `?${sp.toString()}` : '';
+    return request<CommunicationAuditResponse>(
+      `/api/v1/boards/${boardId}/communication-audit${qs}`
+    );
+  },
+
+  // Board Discussion / Notes Feed
+  listBoardMessages(boardId: string): Promise<BoardMessageThread[]> {
+    return request<BoardMessageThread[]>(`/api/v1/boards/${boardId}/messages`);
+  },
+  createBoardMessage(
+    boardId: string,
+    payload: {
+      parent_message_id?: string | null;
+      title?: string | null;
+      body: string;
+      is_pinned?: boolean;
+      mentioned_user_ids?: string[];
+      mentioned_team_ids?: string[];
+    }
+  ): Promise<BoardMessage> {
+    return request<BoardMessage>(`/api/v1/boards/${boardId}/messages`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+  updateBoardMessage(
+    messageId: string,
+    payload: {
+      title?: string | null;
+      body?: string;
+      is_pinned?: boolean;
+    }
+  ): Promise<BoardMessage> {
+    return request<BoardMessage>(`/api/v1/board-messages/${messageId}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    });
+  },
+  deleteBoardMessage(messageId: string, reason?: string): Promise<void> {
+    return request<void>(`/api/v1/board-messages/${messageId}`, {
+      method: 'DELETE',
+      body: reason ? JSON.stringify({ reason }) : undefined,
+    });
+  },
+  promoteBoardMessage(
+    messageId: string,
+    payload: {
+      item_type?: ItemType;
+      column_id?: string;
+      title?: string;
+      description?: string;
+      priority?: Priority;
+      assignee_user_id?: string;
+      assignee_team_id?: string;
+    } = {}
+  ): Promise<PromoteBoardMessageResponse> {
+    return request<PromoteBoardMessageResponse>(
+      `/api/v1/board-messages/${messageId}/promote`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    );
+  },
+
+  // Self-Hosted Attachments
+  listItemAttachments(itemId: string): Promise<AttachmentRecord[]> {
+    return request<AttachmentRecord[]>(`/api/v1/items/${itemId}/attachments`);
+  },
+  uploadItemAttachment(itemId: string, file: File): Promise<AttachmentRecord> {
+    return uploadMultipart<AttachmentRecord>(
+      `/api/v1/items/${itemId}/attachments`,
+      file
+    );
+  },
+  listBoardMessageAttachments(messageId: string): Promise<AttachmentRecord[]> {
+    return request<AttachmentRecord[]>(
+      `/api/v1/board-messages/${messageId}/attachments`
+    );
+  },
+  uploadBoardMessageAttachment(
+    messageId: string,
+    file: File
+  ): Promise<AttachmentRecord> {
+    return uploadMultipart<AttachmentRecord>(
+      `/api/v1/board-messages/${messageId}/attachments`,
+      file
+    );
+  },
+  deleteAttachment(attachmentId: string): Promise<void> {
+    return request<void>(`/api/v1/attachments/${attachmentId}`, {
+      method: 'DELETE',
+    });
+  },
+  attachmentDownloadUrl(attachmentId: string, includeDeleted = false): string {
+    return includeDeleted
+      ? `/api/v1/attachments/${attachmentId}/download?include_deleted=true`
+      : `/api/v1/attachments/${attachmentId}/download`;
   },
 
   listFeedback(
