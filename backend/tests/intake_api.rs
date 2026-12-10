@@ -1,4 +1,4 @@
-use std::time::Duration;
+use std::{net::SocketAddr, time::Duration};
 
 use ashlar_pm::{
     build_router, connect_db, rate_limit::IntakeRateLimiter, routes::intake::hash_intake_token,
@@ -6,6 +6,7 @@ use ashlar_pm::{
 };
 use axum::{
     body::Body,
+    extract::ConnectInfo,
     http::{header, Method, Request, StatusCode},
     Router,
 };
@@ -14,7 +15,10 @@ use serde_json::{json, Value};
 use tower::ServiceExt;
 use uuid::Uuid;
 
-async fn setup_app_with_limiter(limiter: IntakeRateLimiter) -> (Router, sqlx::PgPool) {
+async fn setup_app_with_limiter(
+    limiter: IntakeRateLimiter,
+    trust_proxy_headers: bool,
+) -> (Router, sqlx::PgPool) {
     let database_url = std::env::var("TEST_DATABASE_URL").unwrap_or_else(|_| {
         "postgres://ashlar:ashlar_local_dev@localhost:5432/ashlar_pm_test".to_string()
     });
@@ -28,7 +32,8 @@ async fn setup_app_with_limiter(limiter: IntakeRateLimiter) -> (Router, sqlx::Pg
             pool.clone(),
             "test-session-secret-with-more-than-32-bytes-entropy".to_string(),
         )
-        .with_intake_rate_limiter(limiter),
+        .with_intake_rate_limiter(limiter)
+        .with_trust_proxy_headers(trust_proxy_headers),
     );
     (app, pool)
 }
@@ -107,7 +112,7 @@ async fn register_tenant(app: &Router, label: &str) -> (String, String) {
 
 #[tokio::test]
 async fn intake_tokens_validation_revocation_and_tenant_isolation() {
-    let (app, pool) = setup_app_with_limiter(IntakeRateLimiter::default()).await;
+    let (app, pool) = setup_app_with_limiter(IntakeRateLimiter::default(), false).await;
     let (cookie_a, board_a) = register_tenant(&app, "intake_a").await;
     let (cookie_b, board_b) = register_tenant(&app, "intake_b").await;
 
@@ -317,7 +322,8 @@ async fn intake_tokens_validation_revocation_and_tenant_isolation() {
 
 #[tokio::test]
 async fn intake_enforces_per_ip_and_token_rate_limit() {
-    let (app, _) = setup_app_with_limiter(IntakeRateLimiter::new(2, Duration::from_secs(60))).await;
+    let (app, _) =
+        setup_app_with_limiter(IntakeRateLimiter::new(2, Duration::from_secs(60)), true).await;
     let (cookie, board_id) = register_tenant(&app, "ratelimit").await;
 
     let (_, _, created) = send_req(
@@ -371,4 +377,56 @@ async fn intake_enforces_per_ip_and_token_rate_limit() {
     )
     .await;
     assert_eq!(limited_token, StatusCode::TOO_MANY_REQUESTS);
+}
+
+#[tokio::test]
+async fn intake_ignores_spoofed_forwarded_headers_when_proxy_untrusted() {
+    let (app, _) =
+        setup_app_with_limiter(IntakeRateLimiter::new(2, Duration::from_secs(60)), false).await;
+    let (cookie, board_id) = register_tenant(&app, "spoofguard").await;
+
+    let (_, _, created) = send_req(
+        &app,
+        Method::POST,
+        &format!("/api/v1/boards/{board_id}/intake-tokens"),
+        Some(&cookie),
+        None,
+        &[],
+        Some(json!({ "label": "Spoof Guard Token" })),
+    )
+    .await;
+    let plaintext = created["plaintext_token"].as_str().unwrap().to_string();
+    let peer: SocketAddr = "198.51.100.77:54321".parse().unwrap();
+
+    for spoofed_ip in ["203.0.113.1", "203.0.113.2"] {
+        let mut req = Request::builder()
+            .method(Method::POST)
+            .uri("/api/v1/intake")
+            .header(header::AUTHORIZATION, format!("Bearer {plaintext}"))
+            .header("x-forwarded-for", spoofed_ip)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(
+                json!({ "summary": format!("Report from {spoofed_ip}") }).to_string(),
+            ))
+            .unwrap();
+        req.extensions_mut().insert(ConnectInfo(peer));
+        let resp = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::CREATED);
+    }
+
+    // 3rd request from the SAME peer socket with a DIFFERENT spoofed X-Forwarded-For
+    // and an invalid token must still hit 429 on the real peer IP bucket.
+    let mut spoofed_req = Request::builder()
+        .method(Method::POST)
+        .uri("/api/v1/intake")
+        .header(header::AUTHORIZATION, "Bearer ash_intake_probe_different")
+        .header("x-forwarded-for", "203.0.113.99")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(
+            json!({ "summary": "Spoof attempt" }).to_string(),
+        ))
+        .unwrap();
+    spoofed_req.extensions_mut().insert(ConnectInfo(peer));
+    let spoofed_resp = app.clone().oneshot(spoofed_req).await.unwrap();
+    assert_eq!(spoofed_resp.status(), StatusCode::TOO_MANY_REQUESTS);
 }

@@ -28,6 +28,7 @@ pub struct AppState {
     pub session_secret: String,
     pub intake_rate_limiter: IntakeRateLimiter,
     pub seed_demo_data: bool,
+    pub trust_proxy_headers: bool,
 }
 
 impl AppState {
@@ -37,6 +38,7 @@ impl AppState {
             session_secret,
             intake_rate_limiter: IntakeRateLimiter::default(),
             seed_demo_data: false,
+            trust_proxy_headers: false,
         }
     }
 
@@ -47,6 +49,11 @@ impl AppState {
 
     pub fn with_seed_demo_data(mut self, enabled: bool) -> Self {
         self.seed_demo_data = enabled;
+        self
+    }
+
+    pub fn with_trust_proxy_headers(mut self, trust: bool) -> Self {
+        self.trust_proxy_headers = trust;
         self
     }
 }
@@ -143,10 +150,23 @@ pub async fn create_app(config: &AppConfig) -> Result<Router, Box<dyn std::error
         tracing::warn!(
             "SEED_DEMO_DATA=true: local sandbox demo workspace (ashlar@example.com) is enabled"
         );
+    } else {
+        let stale_demo_exists: bool =
+            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM users WHERE email = $1)")
+                .bind(demo::DEMO_USER_EMAIL)
+                .fetch_one(&db)
+                .await?;
+        if stale_demo_exists {
+            tracing::warn!(
+                email = demo::DEMO_USER_EMAIL,
+                "SEED_DEMO_DATA=false, but a previously seeded demo account exists in the database; remove demo rows or use a fresh database for production"
+            );
+        }
     }
 
-    let state =
-        AppState::new(db, config.session_secret.clone()).with_seed_demo_data(config.seed_demo_data);
+    let state = AppState::new(db, config.session_secret.clone())
+        .with_seed_demo_data(config.seed_demo_data)
+        .with_trust_proxy_headers(config.trust_proxy_headers);
 
     let static_path = config.static_dir.as_deref().map(Path::new);
     if let Some(path) = static_path {

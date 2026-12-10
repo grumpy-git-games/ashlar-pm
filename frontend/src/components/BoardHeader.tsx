@@ -208,7 +208,9 @@ export function BoardHeader({
           </div>
         )}
 
-        {showBurndown && burndown && <BurndownChart burndown={burndown} />}
+        {showBurndown && burndown && (
+          <BurndownChart key={burndown.sprint.id} burndown={burndown} />
+        )}
       </div>
     </div>
   );

@@ -11,6 +11,7 @@ pub struct AppConfig {
     pub session_secret: String,
     pub static_dir: Option<String>,
     pub seed_demo_data: bool,
+    pub trust_proxy_headers: bool,
 }
 
 #[derive(Debug, Error)]
@@ -68,6 +69,10 @@ impl AppConfig {
             .map(|v| v.trim() == "true")
             .unwrap_or(false);
 
+        let trust_proxy_headers = lookup("TRUST_PROXY_HEADERS")
+            .map(|v| v.trim() == "true")
+            .unwrap_or(false);
+
         Ok(Self {
             host,
             port,
@@ -75,6 +80,7 @@ impl AppConfig {
             session_secret,
             static_dir,
             seed_demo_data,
+            trust_proxy_headers,
         })
     }
 
@@ -134,6 +140,7 @@ mod tests {
         assert_eq!(cfg.port, 8080);
         assert_eq!(cfg.bind_addr(), "0.0.0.0:8080");
         assert!(!cfg.seed_demo_data);
+        assert!(!cfg.trust_proxy_headers);
     }
 
     #[test]

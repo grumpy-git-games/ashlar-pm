@@ -33,6 +33,7 @@ fn test_config(seed_demo_data: bool) -> AppConfig {
         session_secret: "test-session-secret-with-more-than-32-bytes-entropy".to_string(),
         static_dir: None,
         seed_demo_data,
+        trust_proxy_headers: false,
     }
 }
 

@@ -32,6 +32,7 @@ services:
       DATABASE_URL: postgres://${POSTGRES_USER:-ashlar}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in .env}@postgres:5432/${POSTGRES_DB:-ashlar_pm}
       # Set SEED_DEMO_DATA=true in .env only for local evaluation/demo sandbox
       SEED_DEMO_DATA: ${SEED_DEMO_DATA:-false}
+      TRUST_PROXY_HEADERS: ${TRUST_PROXY_HEADERS:-false}
       STATIC_DIR: /app/static
     ports:
       - "${APP_PORT:-8080}:8080"

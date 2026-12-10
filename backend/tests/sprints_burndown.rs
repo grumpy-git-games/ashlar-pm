@@ -368,4 +368,20 @@ async fn sprint_lifecycle_completed_at_and_burndown_snapshots() {
     )
     .await;
     assert_eq!(cross_assign, StatusCode::BAD_REQUEST);
+
+    // 8. Reject excessively long sprint date spans (> 365 days)
+    let (too_long, _, _) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/v1/boards/{board_id}/sprints"),
+        Some(&cookie),
+        Some(json!({
+            "name": "Multi-Year Sprint",
+            "status": "planned",
+            "start_date": "2026-01-01",
+            "end_date": "2028-01-01"
+        })),
+    )
+    .await;
+    assert_eq!(too_long, StatusCode::BAD_REQUEST);
 }

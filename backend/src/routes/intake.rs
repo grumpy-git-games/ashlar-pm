@@ -1,6 +1,8 @@
+use std::net::SocketAddr;
+
 use axum::{
-    extract::{Path, State},
-    http::{header::AUTHORIZATION, HeaderMap, StatusCode},
+    extract::{ConnectInfo, Path, State},
+    http::{header::AUTHORIZATION, Extensions, HeaderMap, StatusCode},
     Json,
 };
 use chrono::{DateTime, Utc};
@@ -92,22 +94,31 @@ fn extract_bearer_token(headers: &HeaderMap) -> Option<String> {
     }
 }
 
-fn extract_client_ip(headers: &HeaderMap) -> String {
-    if let Some(xff) = headers.get("x-forwarded-for").and_then(|v| v.to_str().ok()) {
-        if let Some(first) = xff
-            .split(',')
-            .next()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            return first.to_string();
+fn extract_client_ip(
+    headers: &HeaderMap,
+    peer: Option<SocketAddr>,
+    trust_proxy_headers: bool,
+) -> String {
+    if trust_proxy_headers {
+        if let Some(xff) = headers.get("x-forwarded-for").and_then(|v| v.to_str().ok()) {
+            if let Some(first) = xff
+                .split(',')
+                .next()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                return first.to_string();
+            }
+        }
+        if let Some(real_ip) = headers.get("x-real-ip").and_then(|v| v.to_str().ok()) {
+            let trimmed = real_ip.trim();
+            if !trimmed.is_empty() {
+                return trimmed.to_string();
+            }
         }
     }
-    if let Some(real_ip) = headers.get("x-real-ip").and_then(|v| v.to_str().ok()) {
-        let trimmed = real_ip.trim();
-        if !trimmed.is_empty() {
-            return trimmed.to_string();
-        }
+    if let Some(addr) = peer {
+        return addr.ip().to_string();
     }
     "local".to_string()
 }
@@ -226,10 +237,14 @@ pub async fn revoke_intake_token(
 
 pub async fn external_intake(
     State(state): State<AppState>,
+    extensions: Extensions,
     headers: HeaderMap,
     Json(payload): Json<ExternalIntakeRequest>,
 ) -> AppResult<(StatusCode, Json<ExternalIntakeResponse>)> {
-    let client_ip = extract_client_ip(&headers);
+    let peer = extensions
+        .get::<ConnectInfo<SocketAddr>>()
+        .map(|ConnectInfo(addr)| *addr);
+    let client_ip = extract_client_ip(&headers, peer, state.trust_proxy_headers);
     if !state
         .intake_rate_limiter
         .check_and_record(&format!("ip:{client_ip}"))

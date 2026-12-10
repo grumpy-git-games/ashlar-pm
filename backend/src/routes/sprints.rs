@@ -18,6 +18,7 @@ use crate::{
 };
 
 const VALID_SPRINT_STATUSES: &[&str] = &["planned", "active", "completed"];
+pub const MAX_SPRINT_DURATION_DAYS: i64 = 365;
 
 #[derive(Deserialize)]
 pub struct CreateSprintRequest {
@@ -270,6 +271,11 @@ pub async fn create_sprint(
             "end_date must be on or after start_date".to_string(),
         ));
     }
+    if (payload.end_date - payload.start_date).num_days() > MAX_SPRINT_DURATION_DAYS {
+        return Err(AppError::BadRequest(format!(
+            "sprint duration cannot exceed {MAX_SPRINT_DURATION_DAYS} days"
+        )));
+    }
 
     let status = validate_sprint_status(payload.status.as_deref().unwrap_or("planned"))?;
     let goal = payload
@@ -384,6 +390,11 @@ pub async fn update_sprint(
         return Err(AppError::BadRequest(
             "end_date must be on or after start_date".to_string(),
         ));
+    }
+    if (next_end - next_start).num_days() > MAX_SPRINT_DURATION_DAYS {
+        return Err(AppError::BadRequest(format!(
+            "sprint duration cannot exceed {MAX_SPRINT_DURATION_DAYS} days"
+        )));
     }
 
     let updated = sqlx::query_as::<_, Sprint>(

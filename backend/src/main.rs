@@ -1,3 +1,5 @@
+use std::net::SocketAddr;
+
 use ashlar_pm::{config::AppConfig, create_app};
 use tokio::net::TcpListener;
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
@@ -41,9 +43,12 @@ async fn main() {
 
     tracing::info!(addr = %addr, "ashlar-pm listening");
 
-    if let Err(err) = axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown_signal())
-        .await
+    if let Err(err) = axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .with_graceful_shutdown(shutdown_signal())
+    .await
     {
         tracing::error!(error = %err, "server error");
         std::process::exit(1);
