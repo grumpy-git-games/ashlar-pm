@@ -1,0 +1,312 @@
+use std::{future::Future, pin::Pin};
+
+use serde_json::{json, Value};
+use sqlx::{Postgres, Transaction};
+use uuid::Uuid;
+
+use crate::{error::AppResult, events::emit_org_event_tx};
+
+pub const VALID_NOTIFICATION_EVENT_TYPES: &[&str] = &[
+    "team.task_unassigned",
+    "item.assigned",
+    "team.leader_assigned",
+    "item.comment_added",
+];
+
+#[derive(Debug, Clone)]
+pub struct NotificationEvent {
+    pub organization_id: Uuid,
+    pub recipient_user_id: Uuid,
+    pub event_type: String,
+    pub item_id: Option<Uuid>,
+    pub team_id: Option<Uuid>,
+    pub title: String,
+    pub body: Option<String>,
+    pub payload: Value,
+    pub dedupe_unread_by_item_team: bool,
+}
+
+pub type SinkFuture<'a> = Pin<Box<dyn Future<Output = AppResult<bool>> + Send + 'a>>;
+
+/// Channel-agnostic notification dispatcher boundary.
+/// In Milestone 3, `InAppDbSink` persists in-app notifications respecting user preferences.
+/// Milestone 4 `SmtpSink`, `DiscordWebhookSink`, and `SlackWebhookSink` plug in cleanly
+/// without modifying route handlers.
+pub trait NotificationSink: Send + Sync {
+    fn dispatch_in_tx<'a>(
+        &'a self,
+        tx: &'a mut Transaction<'_, Postgres>,
+        event: &'a NotificationEvent,
+    ) -> SinkFuture<'a>;
+}
+
+#[derive(Debug, Default)]
+pub struct InAppDbSink;
+
+impl NotificationSink for InAppDbSink {
+    fn dispatch_in_tx<'a>(
+        &'a self,
+        tx: &'a mut Transaction<'_, Postgres>,
+        event: &'a NotificationEvent,
+    ) -> SinkFuture<'a> {
+        Box::pin(async move {
+            let in_app_enabled: Option<bool> = sqlx::query_scalar(
+                r#"
+                SELECT in_app_enabled
+                FROM notification_preferences
+                WHERE organization_id = $1 AND user_id = $2 AND event_type = $3
+                "#,
+            )
+            .bind(event.organization_id)
+            .bind(event.recipient_user_id)
+            .bind(&event.event_type)
+            .fetch_optional(&mut **tx)
+            .await?;
+
+            // Defaults to true when user has not explicitly disabled in-app notifications.
+            if !in_app_enabled.unwrap_or(true) {
+                return Ok(false);
+            }
+
+            if event.dedupe_unread_by_item_team {
+                if let (Some(item_id), Some(team_id)) = (event.item_id, event.team_id) {
+                    let already_unread: bool = sqlx::query_scalar(
+                        r#"
+                        SELECT EXISTS(
+                            SELECT 1
+                            FROM notifications
+                            WHERE organization_id = $1
+                              AND user_id = $2
+                              AND event_type = $3
+                              AND item_id = $4
+                              AND team_id = $5
+                              AND read_at IS NULL
+                        )
+                        "#,
+                    )
+                    .bind(event.organization_id)
+                    .bind(event.recipient_user_id)
+                    .bind(&event.event_type)
+                    .bind(item_id)
+                    .bind(team_id)
+                    .fetch_one(&mut **tx)
+                    .await?;
+
+                    if already_unread {
+                        return Ok(false);
+                    }
+                }
+            }
+
+            sqlx::query(
+                r#"
+                INSERT INTO notifications (
+                    id, organization_id, user_id, event_type,
+                    item_id, team_id, title, body, payload
+                )
+                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+                "#,
+            )
+            .bind(Uuid::new_v4())
+            .bind(event.organization_id)
+            .bind(event.recipient_user_id)
+            .bind(&event.event_type)
+            .bind(event.item_id)
+            .bind(event.team_id)
+            .bind(&event.title)
+            .bind(&event.body)
+            .bind(&event.payload)
+            .execute(&mut **tx)
+            .await?;
+
+            Ok(true)
+        })
+    }
+}
+
+pub async fn mark_team_unassigned_notifications_read_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    organization_id: Uuid,
+    item_id: Uuid,
+    team_id: Uuid,
+) -> AppResult<()> {
+    sqlx::query(
+        r#"
+        UPDATE notifications
+        SET read_at = now()
+        WHERE organization_id = $1
+          AND event_type = 'team.task_unassigned'
+          AND item_id = $2
+          AND team_id = $3
+          AND read_at IS NULL
+        "#,
+    )
+    .bind(organization_id)
+    .bind(item_id)
+    .bind(team_id)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
+pub struct AssignmentTransition<'a> {
+    pub organization_id: Uuid,
+    pub board_id: Uuid,
+    pub item_id: Uuid,
+    pub item_title: &'a str,
+    pub actor_user_id: Uuid,
+    pub actor_display_name: &'a str,
+    pub prev_team_id: Option<Uuid>,
+    pub prev_user_id: Option<Uuid>,
+    pub next_team_id: Option<Uuid>,
+    pub next_user_id: Option<Uuid>,
+}
+
+/// Applies deterministic event emission and calm notification delivery for item assignment
+/// transitions inside the caller's SQL transaction.
+pub async fn handle_assignment_transition_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    sink: &dyn NotificationSink,
+    tr: AssignmentTransition<'_>,
+) -> AppResult<()> {
+    let action_path = format!("/?board={}&item={}", tr.board_id, tr.item_id);
+
+    // 1. Clear stale unread `team.task_unassigned` notifications if an individual was assigned
+    // or the item moved away from its previous team.
+    if let Some(prev_team_id) = tr.prev_team_id {
+        if tr.next_user_id.is_some() || tr.next_team_id != Some(prev_team_id) {
+            mark_team_unassigned_notifications_read_tx(
+                tx,
+                tr.organization_id,
+                tr.item_id,
+                prev_team_id,
+            )
+            .await?;
+        }
+    }
+    if let (Some(next_team_id), Some(_)) = (tr.next_team_id, tr.next_user_id) {
+        mark_team_unassigned_notifications_read_tx(
+            tx,
+            tr.organization_id,
+            tr.item_id,
+            next_team_id,
+        )
+        .await?;
+    }
+
+    // 2. If item entered unassigned-team state, emit `team.task_unassigned` event and notify team leader.
+    let was_same_unassigned_team = tr.prev_team_id == tr.next_team_id && tr.prev_user_id.is_none();
+    if let Some(team_id) = tr.next_team_id {
+        if tr.next_user_id.is_none() && !was_same_unassigned_team {
+            let team_info: Option<(String, Option<Uuid>)> = sqlx::query_as(
+                r#"
+                SELECT name, leader_user_id
+                FROM teams
+                WHERE id = $1 AND organization_id = $2
+                "#,
+            )
+            .bind(team_id)
+            .bind(tr.organization_id)
+            .fetch_optional(&mut **tx)
+            .await?;
+
+            if let Some((team_name, leader_user_id)) = team_info {
+                let payload = json!({
+                    "board_id": tr.board_id,
+                    "team_name": team_name,
+                    "item_title": tr.item_title,
+                    "actor_display_name": tr.actor_display_name,
+                    "action_path": action_path,
+                });
+
+                emit_org_event_tx(
+                    tx,
+                    tr.organization_id,
+                    "team.task_unassigned",
+                    Some(tr.actor_user_id),
+                    Some(tr.item_id),
+                    Some(team_id),
+                    payload.clone(),
+                )
+                .await?;
+
+                if let Some(leader_id) = leader_user_id {
+                    let event = NotificationEvent {
+                        organization_id: tr.organization_id,
+                        recipient_user_id: leader_id,
+                        event_type: "team.task_unassigned".to_string(),
+                        item_id: Some(tr.item_id),
+                        team_id: Some(team_id),
+                        title: format!("Unassigned task in {team_name}"),
+                        body: Some(format!(
+                            "\"{}\" needs an assignee in {team_name}.",
+                            tr.item_title
+                        )),
+                        payload,
+                        dedupe_unread_by_item_team: true,
+                    };
+                    sink.dispatch_in_tx(tx, &event).await?;
+                }
+            }
+        }
+    }
+
+    // 3. If an individual assignee was newly set or changed, emit `item.assigned` and notify them
+    // when assigned by another user.
+    if let Some(assignee_id) = tr.next_user_id {
+        if tr.prev_user_id != Some(assignee_id) {
+            let team_name: Option<String> = match tr.next_team_id {
+                Some(team_id) => {
+                    sqlx::query_scalar(
+                        "SELECT name FROM teams WHERE id = $1 AND organization_id = $2",
+                    )
+                    .bind(team_id)
+                    .bind(tr.organization_id)
+                    .fetch_optional(&mut **tx)
+                    .await?
+                }
+                None => None,
+            };
+
+            let payload = json!({
+                "board_id": tr.board_id,
+                "team_name": team_name,
+                "item_title": tr.item_title,
+                "assignee_user_id": assignee_id,
+                "actor_display_name": tr.actor_display_name,
+                "action_path": action_path,
+            });
+
+            emit_org_event_tx(
+                tx,
+                tr.organization_id,
+                "item.assigned",
+                Some(tr.actor_user_id),
+                Some(tr.item_id),
+                tr.next_team_id,
+                payload.clone(),
+            )
+            .await?;
+
+            if assignee_id != tr.actor_user_id {
+                let event = NotificationEvent {
+                    organization_id: tr.organization_id,
+                    recipient_user_id: assignee_id,
+                    event_type: "item.assigned".to_string(),
+                    item_id: Some(tr.item_id),
+                    team_id: tr.next_team_id,
+                    title: format!("Assigned to you: {}", tr.item_title),
+                    body: Some(format!(
+                        "{} assigned \"{}\" to you.",
+                        tr.actor_display_name, tr.item_title
+                    )),
+                    payload,
+                    dedupe_unread_by_item_team: false,
+                };
+                sink.dispatch_in_tx(tx, &event).await?;
+            }
+        }
+    }
+
+    Ok(())
+}

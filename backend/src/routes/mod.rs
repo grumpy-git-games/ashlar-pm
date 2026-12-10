@@ -5,5 +5,7 @@ pub mod feedback;
 pub mod health;
 pub mod intake;
 pub mod items;
+pub mod notifications;
 pub mod orgs;
 pub mod sprints;
+pub mod teams;

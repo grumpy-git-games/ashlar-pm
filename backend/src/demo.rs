@@ -3,7 +3,10 @@ use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
 use crate::{
-    auth::hash_password, error::AppResult, routes::sprints::recalculate_active_sprint_snapshot,
+    auth::hash_password,
+    error::AppResult,
+    notifications::{handle_assignment_transition_tx, AssignmentTransition, InAppDbSink},
+    routes::sprints::recalculate_active_sprint_snapshot,
 };
 
 pub const DEMO_USER_EMAIL: &str = "ashlar@example.com";
@@ -72,9 +75,25 @@ pub async fn reset_demo_workspace(
         .execute(&mut *tx)
         .await?;
 
-    // Delete ONLY boards in the demo organization; ON DELETE CASCADE clears columns,
-    // sprints, sprint_daily_snapshots, items, feedback_entries, and board_intake_tokens.
+    // Delete ONLY demo organization data; ON DELETE CASCADE clears columns, sprints,
+    // sprint_daily_snapshots, items, feedback_entries, board_intake_tokens, and team_members.
     sqlx::query("DELETE FROM boards WHERE organization_id = $1")
+        .bind(demo_org_id)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("DELETE FROM teams WHERE organization_id = $1")
+        .bind(demo_org_id)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("DELETE FROM notifications WHERE organization_id = $1")
+        .bind(demo_org_id)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("DELETE FROM organization_events WHERE organization_id = $1")
+        .bind(demo_org_id)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("DELETE FROM organization_invites WHERE organization_id = $1")
         .bind(demo_org_id)
         .execute(&mut *tx)
         .await?;
@@ -169,15 +188,69 @@ async fn populate_demo_org_data(
     org_id: Uuid,
     user_id: Uuid,
 ) -> AppResult<()> {
-    seed_game_dev_board(tx, org_id, user_id).await?;
+    let (gameplay_team_id, art_team_id) = seed_demo_teams(tx, org_id, user_id).await?;
+    seed_game_dev_board(tx, org_id, user_id, gameplay_team_id, art_team_id).await?;
     seed_biz_dev_board(tx, org_id, user_id).await?;
     Ok(())
+}
+
+async fn seed_demo_teams(
+    tx: &mut Transaction<'_, Postgres>,
+    org_id: Uuid,
+    user_id: Uuid,
+) -> AppResult<(Uuid, Uuid)> {
+    let gameplay_id = Uuid::new_v4();
+    let art_id = Uuid::new_v4();
+
+    for (team_id, name, desc) in [
+        (
+            gameplay_id,
+            "Gameplay Engineering",
+            "Core combat, physics, performance, and build stability",
+        ),
+        (
+            art_id,
+            "Art & Audio",
+            "Environment shaders, UI polish, and FMOD soundscapes",
+        ),
+    ] {
+        sqlx::query(
+            r#"
+            INSERT INTO teams (id, organization_id, name, description, leader_user_id)
+            VALUES ($1, $2, $3, $4, $5)
+            "#,
+        )
+        .bind(team_id)
+        .bind(org_id)
+        .bind(name)
+        .bind(desc)
+        .bind(user_id)
+        .execute(&mut **tx)
+        .await?;
+
+        sqlx::query(
+            r#"
+            INSERT INTO team_members (team_id, organization_id, user_id)
+            VALUES ($1, $2, $3)
+            ON CONFLICT (team_id, user_id) DO NOTHING
+            "#,
+        )
+        .bind(team_id)
+        .bind(org_id)
+        .bind(user_id)
+        .execute(&mut **tx)
+        .await?;
+    }
+
+    Ok((gameplay_id, art_id))
 }
 
 async fn seed_game_dev_board(
     tx: &mut Transaction<'_, Postgres>,
     org_id: Uuid,
     user_id: Uuid,
+    gameplay_team_id: Uuid,
+    art_team_id: Uuid,
 ) -> AppResult<()> {
     let board_id = Uuid::new_v4();
     sqlx::query(
@@ -453,27 +526,39 @@ async fn seed_game_dev_board(
         },
     ];
 
+    let sink = InAppDbSink;
     let mut col_positions = [0i32; 4];
-    for item in items {
+    for (idx, item) in items.iter().enumerate() {
         let (col_id, is_done) = col_ids[item.col_idx];
         let pos = col_positions[item.col_idx];
         col_positions[item.col_idx] += 1;
+
+        // Assign sample teams: Backlog items (idx 0 & 1) remain unassigned to an individual
+        // so they populate the Team Triage Queue and leader notifications out of the box.
+        let (assignee_team_id, assignee_user_id) = match idx {
+            0 => (Some(art_team_id), None),
+            1 => (Some(gameplay_team_id), None),
+            2 | 4 | 5 => (Some(gameplay_team_id), Some(user_id)),
+            3 => (Some(art_team_id), Some(user_id)),
+            _ => (None, if is_done { Some(user_id) } else { None }),
+        };
 
         let item_id = Uuid::new_v4();
         let feedback_count = item.linked_feedback.len() as i32;
         sqlx::query(
             r#"
             INSERT INTO items (
-                id, organization_id, board_id, column_id, sprint_id, item_type, title,
+                id, organization_id, board_id, column_id, sprint_id,
+                assignee_user_id, assignee_team_id, item_type, title,
                 description, priority, severity, build_version, story_points,
                 deal_value_cents, deal_contact, position, feedback_count,
                 created_by, completed_at
             )
             VALUES (
-                $1, $2, $3, $4, $5, $6, $7,
-                $8, $9, $10, $11, $12,
-                $13, $14, $15, $16,
-                $17, CASE WHEN $18 THEN now() - interval '1 day' ELSE NULL END
+                $1, $2, $3, $4, $5, $6, $7, $8, $9,
+                $10, $11, $12, $13, $14,
+                $15, $16, $17, $18,
+                $19, CASE WHEN $20 THEN now() - interval '1 day' ELSE NULL END
             )
             "#,
         )
@@ -482,6 +567,8 @@ async fn seed_game_dev_board(
         .bind(board_id)
         .bind(col_id)
         .bind(sprint_id)
+        .bind(assignee_user_id)
+        .bind(assignee_team_id)
         .bind(item.item_type)
         .bind(item.title)
         .bind(item.description)
@@ -497,6 +584,26 @@ async fn seed_game_dev_board(
         .bind(is_done)
         .execute(&mut **tx)
         .await?;
+
+        if assignee_team_id.is_some() && assignee_user_id.is_none() {
+            handle_assignment_transition_tx(
+                tx,
+                &sink,
+                AssignmentTransition {
+                    organization_id: org_id,
+                    board_id,
+                    item_id,
+                    item_title: item.title,
+                    actor_user_id: user_id,
+                    actor_display_name: DEMO_USER_DISPLAY_NAME,
+                    prev_team_id: None,
+                    prev_user_id: None,
+                    next_team_id: assignee_team_id,
+                    next_user_id: None,
+                },
+            )
+            .await?;
+        }
 
         for (source, reporter, summary) in item.linked_feedback {
             sqlx::query(

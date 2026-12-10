@@ -228,6 +228,24 @@ async fn demo_seed_idempotent_and_isolated_from_other_organizations() {
         .count();
     assert_eq!(recorded_days, 7);
 
+    // Verify 2 sample demo teams and unassigned items in Team Triage
+    let (teams_st, _, demo_teams) =
+        send_json(&app, Method::GET, "/api/v1/teams", Some(&demo_cookie), None).await;
+    assert_eq!(teams_st, StatusCode::OK);
+    let teams_arr = demo_teams.as_array().unwrap();
+    assert_eq!(teams_arr.len(), 2);
+    let first_team_id = teams_arr[0]["id"].as_str().unwrap();
+    let (triage_st, _, team_triage) = send_json(
+        &app,
+        Method::GET,
+        &format!("/api/v1/teams/{first_team_id}/triage"),
+        Some(&demo_cookie),
+        None,
+    )
+    .await;
+    assert_eq!(triage_st, StatusCode::OK);
+    assert!(!team_triage.as_array().unwrap().is_empty());
+
     // Verify Biz Dev board deals
     let bizdev_id = bizdev["id"].as_str().unwrap();
     let (_, _, bizdev_state) = send_json(

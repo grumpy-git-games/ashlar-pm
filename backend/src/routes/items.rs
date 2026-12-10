@@ -10,6 +10,7 @@ use crate::{
     auth::AuthUser,
     error::{AppError, AppResult},
     models::Item,
+    notifications::{handle_assignment_transition_tx, AssignmentTransition},
     routes::sprints::recalculate_active_sprint_snapshot,
     AppState,
 };
@@ -22,6 +23,8 @@ const VALID_SEVERITIES: &[&str] = &["cosmetic", "minor", "major", "blocker"];
 pub struct CreateItemRequest {
     pub column_id: Option<Uuid>,
     pub sprint_id: Option<Uuid>,
+    pub assignee_user_id: Option<Uuid>,
+    pub assignee_team_id: Option<Uuid>,
     pub item_type: Option<String>,
     pub title: String,
     pub description: Option<String>,
@@ -36,6 +39,8 @@ pub struct CreateItemRequest {
 #[derive(Deserialize)]
 pub struct UpdateItemRequest {
     pub sprint_id: Option<Option<Uuid>>,
+    pub assignee_user_id: Option<Option<Uuid>>,
+    pub assignee_team_id: Option<Option<Uuid>>,
     pub item_type: Option<String>,
     pub title: Option<String>,
     pub description: Option<Option<String>>,
@@ -158,6 +163,36 @@ pub async fn create_item(
         }
     }
 
+    if let Some(assignee_user_id) = payload.assignee_user_id {
+        let user_ok: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM organization_members WHERE organization_id = $1 AND user_id = $2)",
+        )
+        .bind(auth.organization_id)
+        .bind(assignee_user_id)
+        .fetch_one(&mut *tx)
+        .await?;
+        if !user_ok {
+            return Err(AppError::BadRequest(
+                "assignee_user_id does not belong to this organization".to_string(),
+            ));
+        }
+    }
+
+    if let Some(assignee_team_id) = payload.assignee_team_id {
+        let team_ok: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM teams WHERE id = $1 AND organization_id = $2)",
+        )
+        .bind(assignee_team_id)
+        .bind(auth.organization_id)
+        .fetch_one(&mut *tx)
+        .await?;
+        if !team_ok {
+            return Err(AppError::BadRequest(
+                "assignee_team_id does not belong to this organization".to_string(),
+            ));
+        }
+    }
+
     let (column_id, col_is_done): (Uuid, bool) = match payload.column_id {
         Some(col_id) => sqlx::query_as::<_, (Uuid, bool)>(
             r#"
@@ -203,13 +238,16 @@ pub async fn create_item(
     let item = sqlx::query_as::<_, Item>(
         r#"
         INSERT INTO items (
-            id, organization_id, board_id, column_id, sprint_id, item_type, title,
+            id, organization_id, board_id, column_id, sprint_id,
+            assignee_user_id, assignee_team_id, item_type, title,
             description, priority, severity, build_version, story_points,
             deal_value_cents, deal_contact, position, created_by, completed_at
         )
         VALUES (
-            $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16,
-            CASE WHEN $17 THEN now() ELSE NULL END
+            $1, $2, $3, $4, $5, $6, $7, $8, $9,
+            $10, $11, $12, $13, $14,
+            $15, $16, $17, $18,
+            CASE WHEN $19 THEN now() ELSE NULL END
         )
         RETURNING
             id, organization_id, board_id, column_id, sprint_id,
@@ -224,6 +262,8 @@ pub async fn create_item(
     .bind(board_id)
     .bind(column_id)
     .bind(payload.sprint_id)
+    .bind(payload.assignee_user_id)
+    .bind(payload.assignee_team_id)
     .bind(item_type)
     .bind(&title)
     .bind(&description)
@@ -242,6 +282,24 @@ pub async fn create_item(
     if let Some(sprint_id) = item.sprint_id {
         recalculate_active_sprint_snapshot(&mut tx, auth.organization_id, sprint_id).await?;
     }
+
+    handle_assignment_transition_tx(
+        &mut tx,
+        state.notification_sink.as_ref(),
+        AssignmentTransition {
+            organization_id: auth.organization_id,
+            board_id: item.board_id,
+            item_id: item.id,
+            item_title: &item.title,
+            actor_user_id: auth.user_id,
+            actor_display_name: &auth.display_name,
+            prev_team_id: None,
+            prev_user_id: None,
+            next_team_id: item.assignee_team_id,
+            next_user_id: item.assignee_user_id,
+        },
+    )
+    .await?;
 
     tx.commit().await?;
 
@@ -345,6 +403,46 @@ pub async fn update_item(
         None => existing.sprint_id,
     };
 
+    let next_assignee_user_id = match payload.assignee_user_id {
+        Some(Some(uid)) => {
+            let user_ok: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM organization_members WHERE organization_id = $1 AND user_id = $2)",
+            )
+            .bind(auth.organization_id)
+            .bind(uid)
+            .fetch_one(&mut *tx)
+            .await?;
+            if !user_ok {
+                return Err(AppError::BadRequest(
+                    "assignee_user_id does not belong to this organization".to_string(),
+                ));
+            }
+            Some(uid)
+        }
+        Some(None) => None,
+        None => existing.assignee_user_id,
+    };
+
+    let next_assignee_team_id = match payload.assignee_team_id {
+        Some(Some(tid)) => {
+            let team_ok: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM teams WHERE id = $1 AND organization_id = $2)",
+            )
+            .bind(tid)
+            .bind(auth.organization_id)
+            .fetch_one(&mut *tx)
+            .await?;
+            if !team_ok {
+                return Err(AppError::BadRequest(
+                    "assignee_team_id does not belong to this organization".to_string(),
+                ));
+            }
+            Some(tid)
+        }
+        Some(None) => None,
+        None => existing.assignee_team_id,
+    };
+
     let next_story_points = match payload.story_points {
         Some(Some(pts)) => {
             if pts < 0 {
@@ -385,17 +483,19 @@ pub async fn update_item(
         UPDATE items
         SET
             sprint_id = $1,
-            item_type = $2,
-            title = $3,
-            description = $4,
-            priority = $5,
-            severity = $6,
-            build_version = $7,
-            story_points = $8,
-            deal_value_cents = $9,
-            deal_contact = $10,
+            assignee_user_id = $2,
+            assignee_team_id = $3,
+            item_type = $4,
+            title = $5,
+            description = $6,
+            priority = $7,
+            severity = $8,
+            build_version = $9,
+            story_points = $10,
+            deal_value_cents = $11,
+            deal_contact = $12,
             updated_at = now()
-        WHERE id = $11 AND organization_id = $12
+        WHERE id = $13 AND organization_id = $14
         RETURNING
             id, organization_id, board_id, column_id, sprint_id,
             assignee_user_id, assignee_team_id, item_type, title,
@@ -405,6 +505,8 @@ pub async fn update_item(
         "#,
     )
     .bind(next_sprint_id)
+    .bind(next_assignee_user_id)
+    .bind(next_assignee_team_id)
     .bind(&next_item_type)
     .bind(&next_title)
     .bind(&next_description)
@@ -430,6 +532,24 @@ pub async fn update_item(
             }
         }
     }
+
+    handle_assignment_transition_tx(
+        &mut tx,
+        state.notification_sink.as_ref(),
+        AssignmentTransition {
+            organization_id: auth.organization_id,
+            board_id: updated.board_id,
+            item_id: updated.id,
+            item_title: &updated.title,
+            actor_user_id: auth.user_id,
+            actor_display_name: &auth.display_name,
+            prev_team_id: existing.assignee_team_id,
+            prev_user_id: existing.assignee_user_id,
+            next_team_id: updated.assignee_team_id,
+            next_user_id: updated.assignee_user_id,
+        },
+    )
+    .await?;
 
     tx.commit().await?;
 
