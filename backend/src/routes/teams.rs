@@ -239,9 +239,67 @@ async fn is_team_co_manager_tx(
     Ok(can_manage)
 }
 
+/// Prevents indirect privilege escalation into confidential boards:
+/// if `team_id` grants access to any `visibility = 'restricted'` board, non-owner callers
+/// must already have access to every restricted board linked to that team before modifying
+/// its leadership, membership, or deleting it.
+async fn ensure_team_restricted_board_clearance_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    auth: &AuthUser,
+    team_id: Uuid,
+) -> AppResult<()> {
+    if auth.is_org_owner() {
+        return Ok(());
+    }
+
+    let lacks_restricted_board_access: bool = sqlx::query_scalar(
+        r#"
+        SELECT EXISTS(
+            SELECT 1
+            FROM board_teams bt
+            INNER JOIN boards b
+                ON b.id = bt.board_id AND b.organization_id = bt.organization_id
+            WHERE bt.team_id = $1
+              AND bt.organization_id = $2
+              AND b.visibility = 'restricted'
+              AND NOT EXISTS (
+                  SELECT 1
+                  FROM board_teams bt2
+                  INNER JOIN team_members tm
+                      ON tm.team_id = bt2.team_id AND tm.organization_id = bt2.organization_id
+                  WHERE bt2.board_id = b.id
+                    AND bt2.organization_id = b.organization_id
+                    AND tm.user_id = $3
+              )
+              AND NOT EXISTS (
+                  SELECT 1
+                  FROM board_members bm
+                  WHERE bm.board_id = b.id
+                    AND bm.organization_id = b.organization_id
+                    AND bm.user_id = $3
+              )
+        )
+        "#,
+    )
+    .bind(team_id)
+    .bind(auth.organization_id)
+    .bind(auth.user_id)
+    .fetch_one(&mut **tx)
+    .await?;
+
+    if lacks_restricted_board_access {
+        return Err(AppError::Forbidden(
+            "cannot modify a team linked to restricted boards you do not have access to"
+                .to_string(),
+        ));
+    }
+
+    Ok(())
+}
+
 async fn load_team_with_members_tx(
     tx: &mut Transaction<'_, Postgres>,
-    organization_id: Uuid,
+    auth: &AuthUser,
     team: Team,
 ) -> AppResult<TeamWithMembers> {
     let members = sqlx::query_as::<_, TeamMemberSummary>(
@@ -262,26 +320,66 @@ async fn load_team_with_members_tx(
         "#,
     )
     .bind(team.id)
-    .bind(organization_id)
+    .bind(auth.organization_id)
     .fetch_all(&mut **tx)
     .await?;
 
-    let unassigned_triage_count: i64 = sqlx::query_scalar(
-        r#"
-        SELECT COUNT(*)
-        FROM items i
-        INNER JOIN columns c ON c.id = i.column_id AND c.organization_id = i.organization_id
-        WHERE i.organization_id = $1
-          AND i.assignee_team_id = $2
-          AND i.assignee_user_id IS NULL
-          AND i.archived_at IS NULL
-          AND c.is_done_column = false
-        "#,
-    )
-    .bind(organization_id)
-    .bind(team.id)
-    .fetch_one(&mut **tx)
-    .await?;
+    let unassigned_triage_count: i64 = if auth.is_org_owner() {
+        sqlx::query_scalar(
+            r#"
+            SELECT COUNT(*)
+            FROM items i
+            INNER JOIN columns c ON c.id = i.column_id AND c.organization_id = i.organization_id
+            WHERE i.organization_id = $1
+              AND i.assignee_team_id = $2
+              AND i.assignee_user_id IS NULL
+              AND i.archived_at IS NULL
+              AND c.is_done_column = false
+            "#,
+        )
+        .bind(auth.organization_id)
+        .bind(team.id)
+        .fetch_one(&mut **tx)
+        .await?
+    } else {
+        sqlx::query_scalar(
+            r#"
+            SELECT COUNT(*)
+            FROM items i
+            INNER JOIN columns c ON c.id = i.column_id AND c.organization_id = i.organization_id
+            INNER JOIN boards b ON b.id = i.board_id AND b.organization_id = i.organization_id
+            WHERE i.organization_id = $1
+              AND i.assignee_team_id = $2
+              AND i.assignee_user_id IS NULL
+              AND i.archived_at IS NULL
+              AND c.is_done_column = false
+              AND (
+                  b.visibility = 'org'
+                  OR EXISTS (
+                      SELECT 1
+                      FROM board_teams bt
+                      INNER JOIN team_members tm
+                          ON tm.team_id = bt.team_id AND tm.organization_id = bt.organization_id
+                      WHERE bt.board_id = b.id
+                        AND bt.organization_id = b.organization_id
+                        AND tm.user_id = $3
+                  )
+                  OR EXISTS (
+                      SELECT 1
+                      FROM board_members bm
+                      WHERE bm.board_id = b.id
+                        AND bm.organization_id = b.organization_id
+                        AND bm.user_id = $3
+                  )
+              )
+            "#,
+        )
+        .bind(auth.organization_id)
+        .bind(team.id)
+        .bind(auth.user_id)
+        .fetch_one(&mut **tx)
+        .await?
+    };
 
     Ok(TeamWithMembers {
         id: team.id,
@@ -553,7 +651,7 @@ pub async fn create_team(
         }
     }
 
-    let full = load_team_with_members_tx(&mut tx, auth.organization_id, team).await?;
+    let full = load_team_with_members_tx(&mut tx, &auth, team).await?;
     tx.commit().await?;
 
     Ok((StatusCode::CREATED, Json(full)))
@@ -582,6 +680,8 @@ pub async fn update_team(
     .fetch_optional(&mut *tx)
     .await?
     .ok_or_else(|| AppError::NotFound("team not found".to_string()))?;
+
+    ensure_team_restricted_board_clearance_tx(&mut tx, &auth, team_id).await?;
 
     let next_name = match payload.name {
         Some(n) => {
@@ -723,7 +823,7 @@ pub async fn update_team(
         }
     }
 
-    let full = load_team_with_members_tx(&mut tx, auth.organization_id, updated).await?;
+    let full = load_team_with_members_tx(&mut tx, &auth, updated).await?;
     tx.commit().await?;
 
     Ok(Json(full))
@@ -749,6 +849,8 @@ pub async fn delete_team(
     if team_exists.is_none() {
         return Err(AppError::NotFound("team not found".to_string()));
     }
+
+    ensure_team_restricted_board_clearance_tx(&mut tx, &auth, team_id).await?;
 
     // Prevent accidental lockout: deleting the sole remaining team on a restricted board
     // with no named board_members returns 409 Conflict.
@@ -832,6 +934,8 @@ pub async fn add_team_member(
         ));
     }
 
+    ensure_team_restricted_board_clearance_tx(&mut tx, &auth, team_id).await?;
+
     let can_manage_roster = payload.can_manage_roster.unwrap_or(false);
     if can_manage_roster && !auth.is_org_admin() && !is_team_leader {
         return Err(AppError::Forbidden(
@@ -871,7 +975,7 @@ pub async fn add_team_member(
     .execute(&mut *tx)
     .await?;
 
-    let full = load_team_with_members_tx(&mut tx, auth.organization_id, team).await?;
+    let full = load_team_with_members_tx(&mut tx, &auth, team).await?;
     tx.commit().await?;
 
     Ok((StatusCode::CREATED, Json(full)))
@@ -906,6 +1010,8 @@ pub async fn update_team_member(
                 .to_string(),
         ));
     }
+
+    ensure_team_restricted_board_clearance_tx(&mut tx, &auth, team_id).await?;
 
     let existing_member: Option<(String, bool)> = sqlx::query_as(
         r#"
@@ -955,7 +1061,7 @@ pub async fn update_team_member(
     .execute(&mut *tx)
     .await?;
 
-    let full = load_team_with_members_tx(&mut tx, auth.organization_id, team).await?;
+    let full = load_team_with_members_tx(&mut tx, &auth, team).await?;
     tx.commit().await?;
     Ok(Json(full))
 }
@@ -990,6 +1096,8 @@ pub async fn remove_team_member(
                 .to_string(),
         ));
     }
+
+    ensure_team_restricted_board_clearance_tx(&mut tx, &auth, team_id).await?;
 
     if team.leader_user_id == Some(user_id) && !auth.is_org_admin() && !is_team_leader {
         return Err(AppError::Forbidden(

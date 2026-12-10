@@ -200,12 +200,12 @@ pub async fn promote_feedback(
         build_version: None,
     });
 
-    let item_type = payload
+    let requested_item_type = payload
         .item_type
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .unwrap_or("bug");
+        .map(str::to_string);
 
     let priority = payload.priority.as_deref().unwrap_or("medium");
     validate_enum(priority, VALID_PRIORITIES, "priority")?;
@@ -249,7 +249,49 @@ pub async fn promote_feedback(
         .await
         .map_err(|_| AppError::NotFound("feedback entry not found".to_string()))?;
 
-    validate_board_item_type_tx(&mut tx, auth.organization_id, entry.board_id, item_type).await?;
+    let item_type = match requested_item_type {
+        Some(t) => t,
+        None => {
+            // Preserve default "bug" when enabled on the board; otherwise fall back to
+            // board.default_item_type or the first enabled board item type.
+            let board_types: Vec<String> = sqlx::query_scalar(
+                r#"
+                SELECT bit.item_type_slug
+                FROM board_item_types bit
+                INNER JOIN organization_item_types oit
+                    ON oit.organization_id = bit.organization_id AND oit.slug = bit.item_type_slug
+                WHERE bit.board_id = $1 AND bit.organization_id = $2
+                ORDER BY oit.position ASC, oit.created_at ASC
+                "#,
+            )
+            .bind(entry.board_id)
+            .bind(auth.organization_id)
+            .fetch_all(&mut *tx)
+            .await?;
+
+            if board_types.is_empty() || board_types.iter().any(|slug| slug == "bug") {
+                "bug".to_string()
+            } else {
+                let board_default: Option<String> = sqlx::query_scalar(
+                    "SELECT default_item_type FROM boards WHERE id = $1 AND organization_id = $2",
+                )
+                .bind(entry.board_id)
+                .bind(auth.organization_id)
+                .fetch_one(&mut *tx)
+                .await?;
+
+                match board_default {
+                    Some(def) if board_types.iter().any(|slug| slug == &def) => def,
+                    _ => board_types
+                        .into_iter()
+                        .next()
+                        .unwrap_or_else(|| "bug".to_string()),
+                }
+            }
+        }
+    };
+
+    validate_board_item_type_tx(&mut tx, auth.organization_id, entry.board_id, &item_type).await?;
 
     if entry.status == "linked" && entry.linked_item_id.is_some() {
         return Err(AppError::Conflict(
@@ -371,7 +413,7 @@ pub async fn promote_feedback(
     .bind(column_id)
     .bind(payload.assignee_user_id)
     .bind(payload.assignee_team_id)
-    .bind(item_type)
+    .bind(&item_type)
     .bind(&title)
     .bind(&description)
     .bind(priority)

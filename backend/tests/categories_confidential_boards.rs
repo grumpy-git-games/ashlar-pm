@@ -546,3 +546,138 @@ async fn confidential_restricted_board_blocks_non_member_admin_and_supports_name
         .is_empty());
     assert_eq!(owner_state["board"]["visibility"], "restricted");
 }
+
+#[tokio::test]
+async fn non_member_admin_cannot_self_add_to_hr_team_or_read_hr_events() {
+    let app = setup_app().await;
+    let unique = Uuid::new_v4().simple().to_string();
+    let (owner_cookie, _) = register_org(&app, "hr_sec_owner").await;
+    let (eng_admin_cookie, eng_admin_id) = invite_and_accept(
+        &app,
+        &owner_cookie,
+        &format!("eng_admin_sec+{unique}@example.com"),
+        "Eng Admin",
+        "admin",
+    )
+    .await;
+    let (hr_lead_cookie, hr_lead_id) = invite_and_accept(
+        &app,
+        &owner_cookie,
+        &format!("hr_lead_sec+{unique}@example.com"),
+        "HR Lead",
+        "member",
+    )
+    .await;
+
+    // Create People & HR team led by hr_lead
+    let (team_st, _, hr_team) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/teams",
+        Some(&owner_cookie),
+        Some(json!({
+            "name": "People & HR Confidential",
+            "team_type": "Department",
+            "leader_user_id": hr_lead_id
+        })),
+    )
+    .await;
+    assert_eq!(team_st, StatusCode::CREATED);
+    let hr_team_id = hr_team["id"].as_str().unwrap().to_string();
+
+    // Create restricted HR board linked to hr_team
+    let (board_st, _, hr_board) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/boards",
+        Some(&owner_cookie),
+        Some(json!({
+            "name": "HR — Compensation & Offers",
+            "visibility": "restricted",
+            "allowed_team_ids": [hr_team_id]
+        })),
+    )
+    .await;
+    assert_eq!(board_st, StatusCode::CREATED);
+    let hr_board_id = hr_board["id"].as_str().unwrap().to_string();
+
+    // 1. Engineering Admin CANNOT add themselves to People & HR to gain access to the HR board
+    let (self_add_st, _, _) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/v1/teams/{hr_team_id}/members"),
+        Some(&eng_admin_cookie),
+        Some(json!({ "user_id": eng_admin_id })),
+    )
+    .await;
+    assert_eq!(self_add_st, StatusCode::FORBIDDEN);
+
+    // 2. Engineering Admin CANNOT hijack leadership of People & HR
+    let (hijack_st, _, _) = send_json(
+        &app,
+        Method::PATCH,
+        &format!("/api/v1/teams/{hr_team_id}"),
+        Some(&eng_admin_cookie),
+        Some(json!({ "leader_user_id": eng_admin_id })),
+    )
+    .await;
+    assert_eq!(hijack_st, StatusCode::FORBIDDEN);
+
+    // 3. Engineering Admin CANNOT delete People & HR either
+    let (del_st, _, _) = send_json(
+        &app,
+        Method::DELETE,
+        &format!("/api/v1/teams/{hr_team_id}"),
+        Some(&eng_admin_cookie),
+        None,
+    )
+    .await;
+    assert_eq!(del_st, StatusCode::FORBIDDEN);
+
+    // 4. Create an HR card assigned to hr_team (emitting team.task_unassigned with confidential title)
+    let (item_st, _, _) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/v1/boards/{hr_board_id}/items"),
+        Some(&hr_lead_cookie),
+        Some(json!({
+            "title": "Confidential Executive Offer — Jane Doe",
+            "assignee_team_id": hr_team_id
+        })),
+    )
+    .await;
+    assert_eq!(item_st, StatusCode::CREATED);
+
+    // Engineering Admin calling /api/v1/org/events MUST NOT see the confidential HR event
+    let (admin_ev_st, _, admin_events) = send_json(
+        &app,
+        Method::GET,
+        "/api/v1/org/events?after_seq=0&limit=50",
+        Some(&eng_admin_cookie),
+        None,
+    )
+    .await;
+    assert_eq!(admin_ev_st, StatusCode::OK);
+    let admin_sees_hr = admin_events["events"].as_array().unwrap().iter().any(|e| {
+        e["payload"]["item_title"].as_str() == Some("Confidential Executive Offer — Jane Doe")
+    });
+    assert!(
+        !admin_sees_hr,
+        "non-member admin must not see events from restricted HR boards"
+    );
+
+    // Org owner still sees the full org event feed
+    let (owner_ev_st, _, owner_events) = send_json(
+        &app,
+        Method::GET,
+        "/api/v1/org/events?after_seq=0&limit=50",
+        Some(&owner_cookie),
+        None,
+    )
+    .await;
+    assert_eq!(owner_ev_st, StatusCode::OK);
+    let owner_sees_hr = owner_events["events"].as_array().unwrap().iter().any(|e| {
+        e["payload"]["item_title"].as_str() == Some("Confidential Executive Offer — Jane Doe")
+    });
+    assert!(owner_sees_hr, "org owner retains full event visibility");
+}

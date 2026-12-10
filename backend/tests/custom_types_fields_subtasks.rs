@@ -640,3 +640,67 @@ async fn linked_subtasks_enforce_same_board_cycles_depth_3_and_sql_rollups() {
     .await;
     assert_eq!(cross_sub, StatusCode::NOT_FOUND);
 }
+
+#[tokio::test]
+async fn promote_feedback_falls_back_to_board_default_item_type_when_bug_disabled() {
+    let app = setup_app().await;
+    let (owner_cookie, _) = register_org(&app, "hr_promote").await;
+
+    // Create custom 'candidate' item type
+    let (ct_st, _, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/item-types",
+        Some(&owner_cookie),
+        Some(json!({
+            "slug": "candidate",
+            "label": "Candidate",
+            "color": "indigo",
+            "icon": "user-plus"
+        })),
+    )
+    .await;
+    assert_eq!(ct_st, StatusCode::CREATED);
+
+    // Create HR board allowing ONLY 'candidate' (not 'bug') with default_item_type = 'candidate'
+    let (b_st, _, hr_board) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/boards",
+        Some(&owner_cookie),
+        Some(json!({
+            "name": "HR Referrals",
+            "allowed_item_types": ["candidate"],
+            "default_item_type": "candidate"
+        })),
+    )
+    .await;
+    assert_eq!(b_st, StatusCode::CREATED);
+    let hr_board_id = hr_board["id"].as_str().unwrap();
+
+    // Log raw referral feedback and promote WITHOUT specifying item_type
+    let (fb_st, _, fb) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/v1/boards/{hr_board_id}/feedback"),
+        Some(&owner_cookie),
+        Some(json!({
+            "source": "internal",
+            "summary": "Referral: Senior Graphics Engineer"
+        })),
+    )
+    .await;
+    assert_eq!(fb_st, StatusCode::CREATED);
+    let fb_id = fb["id"].as_str().unwrap();
+
+    let (prom_st, _, promoted) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/v1/feedback/{fb_id}/promote"),
+        Some(&owner_cookie),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(prom_st, StatusCode::CREATED);
+    assert_eq!(promoted["item"]["item_type"], "candidate");
+}

@@ -855,55 +855,96 @@ pub async fn list_org_events(
     let after_seq = query.after_seq.unwrap_or(0).max(0);
     let limit = query.limit.unwrap_or(50).clamp(1, 200);
 
-    let events = match query
+    let event_type_filter = query
         .event_type
         .as_deref()
         .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        Some(ev_type) => {
-            if !VALID_ORG_EVENT_TYPES.contains(&ev_type) {
-                return Err(AppError::BadRequest(format!(
-                    "invalid event_type: must be one of {}",
-                    VALID_ORG_EVENT_TYPES.join(", ")
-                )));
-            }
-            sqlx::query_as::<_, OrganizationEvent>(
-                r#"
-                SELECT
-                    seq, id, organization_id, event_type,
-                    actor_user_id, item_id, team_id, payload, created_at
-                FROM organization_events
-                WHERE organization_id = $1 AND seq > $2 AND event_type = $3
-                ORDER BY seq ASC
-                LIMIT $4
-                "#,
-            )
-            .bind(auth.organization_id)
-            .bind(after_seq)
-            .bind(ev_type)
-            .bind(limit)
-            .fetch_all(&state.db)
-            .await?
+        .filter(|s| !s.is_empty());
+
+    if let Some(ev_type) = event_type_filter {
+        if !VALID_ORG_EVENT_TYPES.contains(&ev_type) {
+            return Err(AppError::BadRequest(format!(
+                "invalid event_type: must be one of {}",
+                VALID_ORG_EVENT_TYPES.join(", ")
+            )));
         }
-        None => {
-            sqlx::query_as::<_, OrganizationEvent>(
-                r#"
-                SELECT
-                    seq, id, organization_id, event_type,
-                    actor_user_id, item_id, team_id, payload, created_at
-                FROM organization_events
-                WHERE organization_id = $1 AND seq > $2
-                ORDER BY seq ASC
-                LIMIT $3
-                "#,
-            )
-            .bind(auth.organization_id)
-            .bind(after_seq)
-            .bind(limit)
-            .fetch_all(&state.db)
-            .await?
-        }
+    }
+
+    let events = if auth.is_org_owner() {
+        sqlx::query_as::<_, OrganizationEvent>(
+            r#"
+            SELECT
+                seq, id, organization_id, event_type,
+                actor_user_id, item_id, team_id, payload, created_at
+            FROM organization_events
+            WHERE organization_id = $1
+              AND seq > $2
+              AND ($3::TEXT IS NULL OR event_type = $3)
+            ORDER BY seq ASC
+            LIMIT $4
+            "#,
+        )
+        .bind(auth.organization_id)
+        .bind(after_seq)
+        .bind(event_type_filter)
+        .bind(limit)
+        .fetch_all(&state.db)
+        .await?
+    } else {
+        // Non-owner admins may not read events emitted from restricted boards they cannot access.
+        sqlx::query_as::<_, OrganizationEvent>(
+            r#"
+            SELECT
+                e.seq, e.id, e.organization_id, e.event_type,
+                e.actor_user_id, e.item_id, e.team_id, e.payload, e.created_at
+            FROM organization_events e
+            LEFT JOIN items i
+                ON i.id = e.item_id AND i.organization_id = e.organization_id
+            LEFT JOIN boards b
+                ON b.organization_id = e.organization_id
+               AND b.id = COALESCE(
+                   i.board_id,
+                   CASE
+                       WHEN e.payload ? 'board_id'
+                        AND (e.payload->>'board_id') ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+                       THEN (e.payload->>'board_id')::UUID
+                       ELSE NULL
+                   END
+               )
+            WHERE e.organization_id = $1
+              AND e.seq > $2
+              AND ($3::TEXT IS NULL OR e.event_type = $3)
+              AND (
+                  b.id IS NULL
+                  OR b.visibility = 'org'
+                  OR EXISTS (
+                      SELECT 1
+                      FROM board_teams bt
+                      INNER JOIN team_members tm
+                          ON tm.team_id = bt.team_id AND tm.organization_id = bt.organization_id
+                      WHERE bt.board_id = b.id
+                        AND bt.organization_id = b.organization_id
+                        AND tm.user_id = $4
+                  )
+                  OR EXISTS (
+                      SELECT 1
+                      FROM board_members bm
+                      WHERE bm.board_id = b.id
+                        AND bm.organization_id = b.organization_id
+                        AND bm.user_id = $4
+                  )
+              )
+            ORDER BY e.seq ASC
+            LIMIT $5
+            "#,
+        )
+        .bind(auth.organization_id)
+        .bind(after_seq)
+        .bind(event_type_filter)
+        .bind(auth.user_id)
+        .bind(limit)
+        .fetch_all(&state.db)
+        .await?
     };
 
     let next_after_seq = events.last().map(|e| e.seq).unwrap_or(after_seq);
