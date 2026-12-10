@@ -2,11 +2,15 @@ pub mod auth;
 pub mod config;
 pub mod demo;
 pub mod error;
+pub mod events;
 pub mod models;
 pub mod rate_limit;
 pub mod routes;
 
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use axum::{
     http::StatusCode,
@@ -20,7 +24,11 @@ use tower_http::{
     trace::TraceLayer,
 };
 
-use crate::{config::AppConfig, rate_limit::IntakeRateLimiter};
+use crate::{
+    config::AppConfig,
+    events::{InviteDelivery, NoopInviteDelivery},
+    rate_limit::IntakeRateLimiter,
+};
 
 #[derive(Clone)]
 pub struct AppState {
@@ -29,6 +37,7 @@ pub struct AppState {
     pub intake_rate_limiter: IntakeRateLimiter,
     pub seed_demo_data: bool,
     pub trust_proxy_headers: bool,
+    pub invite_delivery: Arc<dyn InviteDelivery>,
 }
 
 impl AppState {
@@ -39,6 +48,7 @@ impl AppState {
             intake_rate_limiter: IntakeRateLimiter::default(),
             seed_demo_data: false,
             trust_proxy_headers: false,
+            invite_delivery: Arc::new(NoopInviteDelivery),
         }
     }
 
@@ -87,6 +97,20 @@ pub fn build_router_with_static(state: AppState, static_dir: Option<&Path>) -> R
         .route("/auth/login", post(routes::auth::login))
         .route("/auth/logout", post(routes::auth::logout))
         .route("/auth/me", get(routes::auth::me))
+        .route("/auth/switch-org", post(routes::orgs::switch_org))
+        .route("/auth/accept-invite", post(routes::orgs::accept_invite))
+        .route("/orgs", get(routes::orgs::list_orgs))
+        .route("/org/members", get(routes::orgs::list_members))
+        .route(
+            "/org/members/{user_id}",
+            patch(routes::orgs::update_member_role).delete(routes::orgs::remove_member),
+        )
+        .route(
+            "/org/invites",
+            get(routes::orgs::list_invites).post(routes::orgs::create_invite),
+        )
+        .route("/org/invites/{id}", delete(routes::orgs::revoke_invite))
+        .route("/org/events", get(routes::orgs::list_org_events))
         .route(
             "/boards",
             get(routes::boards::list_boards).post(routes::boards::create_board),

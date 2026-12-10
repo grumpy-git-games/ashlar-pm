@@ -332,10 +332,11 @@ pub async fn promote_feedback(
             CASE WHEN $13 THEN now() ELSE NULL END
         )
         RETURNING
-            id, organization_id, board_id, column_id, sprint_id, item_type, title,
+            id, organization_id, board_id, column_id, sprint_id,
+            assignee_user_id, assignee_team_id, item_type, title,
             description, priority, severity, build_version, story_points,
             deal_value_cents, deal_contact, position, feedback_count,
-            created_by, completed_at, created_at, updated_at
+            created_by, completed_at, archived_at, created_at, updated_at
         "#,
     )
     .bind(Uuid::new_v4())
@@ -408,10 +409,11 @@ pub async fn link_feedback(
     let target_item = sqlx::query_as::<_, Item>(
         r#"
         SELECT
-            id, organization_id, board_id, column_id, sprint_id, item_type, title,
+            id, organization_id, board_id, column_id, sprint_id,
+            assignee_user_id, assignee_team_id, item_type, title,
             description, priority, severity, build_version, story_points,
             deal_value_cents, deal_contact, position, feedback_count,
-            created_by, completed_at, created_at, updated_at
+            created_by, completed_at, archived_at, created_at, updated_at
         FROM items
         WHERE id = $1 AND organization_id = $2
         FOR UPDATE
@@ -461,10 +463,11 @@ pub async fn link_feedback(
             updated_at = now()
         WHERE id = $1 AND organization_id = $2
         RETURNING
-            id, organization_id, board_id, column_id, sprint_id, item_type, title,
+            id, organization_id, board_id, column_id, sprint_id,
+            assignee_user_id, assignee_team_id, item_type, title,
             description, priority, severity, build_version, story_points,
             deal_value_cents, deal_contact, position, feedback_count,
-            created_by, completed_at, created_at, updated_at
+            created_by, completed_at, archived_at, created_at, updated_at
         "#,
     )
     .bind(target_item.id)
@@ -529,10 +532,11 @@ pub async fn dismiss_feedback(
                     updated_at = now()
                 WHERE id = $1 AND organization_id = $2
                 RETURNING
-                    id, organization_id, board_id, column_id, sprint_id, item_type, title,
+                    id, organization_id, board_id, column_id, sprint_id,
+                    assignee_user_id, assignee_team_id, item_type, title,
                     description, priority, severity, build_version, story_points,
                     deal_value_cents, deal_contact, position, feedback_count,
-                    created_by, completed_at, created_at, updated_at
+                    created_by, completed_at, archived_at, created_at, updated_at
                 "#,
             )
             .bind(prev_item_id)

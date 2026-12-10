@@ -38,6 +38,22 @@ pub struct AuthUser {
     pub token_hash: String,
 }
 
+impl AuthUser {
+    pub fn is_org_admin(&self) -> bool {
+        matches!(self.role.as_str(), "owner" | "admin")
+    }
+
+    pub fn require_org_admin(&self) -> AppResult<()> {
+        if self.is_org_admin() {
+            Ok(())
+        } else {
+            Err(AppError::Forbidden(
+                "organization owner or admin role is required".to_string(),
+            ))
+        }
+    }
+}
+
 #[derive(FromRow)]
 struct SessionRow {
     user_id: Uuid,
