@@ -1,5 +1,7 @@
 pub mod auth;
 pub mod boards;
+pub mod columns;
+pub mod comments;
 pub mod demo;
 pub mod feedback;
 pub mod health;

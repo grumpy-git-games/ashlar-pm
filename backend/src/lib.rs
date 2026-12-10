@@ -152,9 +152,33 @@ pub fn build_router_with_static(state: AppState, static_dir: Option<&Path>) -> R
         )
         .route("/boards/{id}", patch(routes::boards::update_board))
         .route("/boards/{id}/state", get(routes::boards::get_board_state))
+        .route(
+            "/boards/{id}/release-notes",
+            get(routes::boards::get_release_notes),
+        )
+        .route("/boards/{id}/columns", post(routes::columns::create_column))
+        .route(
+            "/columns/{id}",
+            patch(routes::columns::update_column).delete(routes::columns::delete_column),
+        )
+        .route("/columns/{id}/move", post(routes::columns::move_column))
         .route("/boards/{id}/items", post(routes::items::create_item))
-        .route("/items/{id}", patch(routes::items::update_item))
+        .route(
+            "/items/{id}",
+            patch(routes::items::update_item).delete(routes::items::delete_item),
+        )
         .route("/items/{id}/move", post(routes::items::move_item))
+        .route("/items/{id}/archive", post(routes::items::archive_item))
+        .route("/items/{id}/restore", post(routes::items::restore_item))
+        .route(
+            "/items/{id}/feedback",
+            get(routes::items::list_item_feedback),
+        )
+        .route(
+            "/items/{id}/comments",
+            get(routes::comments::list_item_comments).post(routes::comments::create_item_comment),
+        )
+        .route("/comments/{id}", delete(routes::comments::delete_comment))
         .route(
             "/boards/{id}/feedback",
             get(routes::feedback::list_feedback).post(routes::feedback::create_feedback),

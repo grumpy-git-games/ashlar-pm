@@ -150,7 +150,7 @@ pub async fn query_sprint_totals_tx(
             COUNT(i.id) FILTER (WHERE NOT c.is_done_column)::INTEGER AS remaining_items
         FROM items i
         INNER JOIN columns c ON c.id = i.column_id AND c.organization_id = i.organization_id
-        WHERE i.sprint_id = $1 AND i.organization_id = $2
+        WHERE i.sprint_id = $1 AND i.organization_id = $2 AND i.archived_at IS NULL
         "#,
     )
     .bind(sprint_id)
@@ -476,7 +476,7 @@ pub async fn get_sprint_burndown(
             COUNT(i.id) FILTER (WHERE NOT c.is_done_column)::INTEGER AS remaining_items
         FROM items i
         INNER JOIN columns c ON c.id = i.column_id AND c.organization_id = i.organization_id
-        WHERE i.sprint_id = $1 AND i.organization_id = $2
+        WHERE i.sprint_id = $1 AND i.organization_id = $2 AND i.archived_at IS NULL
         "#,
     )
     .bind(sprint.id)

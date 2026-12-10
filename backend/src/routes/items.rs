@@ -9,7 +9,7 @@ use uuid::Uuid;
 use crate::{
     auth::AuthUser,
     error::{AppError, AppResult},
-    models::Item,
+    models::{FeedbackEntry, Item},
     notifications::{handle_assignment_transition_tx, AssignmentTransition},
     routes::sprints::recalculate_active_sprint_snapshot,
     AppState,
@@ -802,4 +802,181 @@ pub async fn move_item(
     tx.commit().await?;
 
     Ok(Json(moved))
+}
+
+pub async fn list_item_feedback(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(item_id): Path<Uuid>,
+) -> AppResult<Json<Vec<FeedbackEntry>>> {
+    let item_exists: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM items WHERE id = $1 AND organization_id = $2)",
+    )
+    .bind(item_id)
+    .bind(auth.organization_id)
+    .fetch_one(&state.db)
+    .await?;
+
+    if !item_exists {
+        return Err(AppError::NotFound("item not found".to_string()));
+    }
+
+    let entries = sqlx::query_as::<_, FeedbackEntry>(
+        r#"
+        SELECT
+            id, organization_id, board_id, linked_item_id, status,
+            source, reporter_label, summary, details, created_at
+        FROM feedback_entries
+        WHERE linked_item_id = $1 AND organization_id = $2
+        ORDER BY created_at DESC
+        "#,
+    )
+    .bind(item_id)
+    .bind(auth.organization_id)
+    .fetch_all(&state.db)
+    .await?;
+
+    Ok(Json(entries))
+}
+
+pub async fn archive_item(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(item_id): Path<Uuid>,
+) -> AppResult<Json<Item>> {
+    let mut tx = state.db.begin().await?;
+
+    let item = sqlx::query_as::<_, Item>(
+        r#"
+        UPDATE items
+        SET archived_at = COALESCE(archived_at, now()), updated_at = now()
+        WHERE id = $1 AND organization_id = $2
+        RETURNING
+            id, organization_id, board_id, column_id, sprint_id,
+            assignee_user_id, assignee_team_id, item_type, title,
+            description, priority, severity, build_version, story_points,
+            deal_value_cents, deal_contact, position, feedback_count,
+            created_by, completed_at, archived_at, created_at, updated_at
+        "#,
+    )
+    .bind(item_id)
+    .bind(auth.organization_id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or_else(|| AppError::NotFound("item not found".to_string()))?;
+
+    if let Some(sprint_id) = item.sprint_id {
+        recalculate_active_sprint_snapshot(&mut tx, auth.organization_id, sprint_id).await?;
+    }
+
+    tx.commit().await?;
+    Ok(Json(item))
+}
+
+pub async fn restore_item(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(item_id): Path<Uuid>,
+) -> AppResult<Json<Item>> {
+    let mut tx = state.db.begin().await?;
+
+    let item = sqlx::query_as::<_, Item>(
+        r#"
+        UPDATE items
+        SET archived_at = NULL, updated_at = now()
+        WHERE id = $1 AND organization_id = $2
+        RETURNING
+            id, organization_id, board_id, column_id, sprint_id,
+            assignee_user_id, assignee_team_id, item_type, title,
+            description, priority, severity, build_version, story_points,
+            deal_value_cents, deal_contact, position, feedback_count,
+            created_by, completed_at, archived_at, created_at, updated_at
+        "#,
+    )
+    .bind(item_id)
+    .bind(auth.organization_id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or_else(|| AppError::NotFound("item not found".to_string()))?;
+
+    if let Some(sprint_id) = item.sprint_id {
+        recalculate_active_sprint_snapshot(&mut tx, auth.organization_id, sprint_id).await?;
+    }
+
+    tx.commit().await?;
+    Ok(Json(item))
+}
+
+pub async fn delete_item(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(item_id): Path<Uuid>,
+) -> AppResult<StatusCode> {
+    let mut tx = state.db.begin().await?;
+
+    let existing: Option<(Uuid, Option<Uuid>)> = sqlx::query_as(
+        r#"
+        SELECT column_id, sprint_id
+        FROM items
+        WHERE id = $1 AND organization_id = $2
+        FOR UPDATE
+        "#,
+    )
+    .bind(item_id)
+    .bind(auth.organization_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+
+    let (column_id, sprint_id) =
+        existing.ok_or_else(|| AppError::NotFound("item not found".to_string()))?;
+
+    // Return any linked feedback entries back to untriaged triage queue.
+    sqlx::query(
+        r#"
+        UPDATE feedback_entries
+        SET status = 'untriaged', linked_item_id = NULL
+        WHERE linked_item_id = $1 AND organization_id = $2
+        "#,
+    )
+    .bind(item_id)
+    .bind(auth.organization_id)
+    .execute(&mut *tx)
+    .await?;
+
+    sqlx::query("DELETE FROM items WHERE id = $1 AND organization_id = $2")
+        .bind(item_id)
+        .bind(auth.organization_id)
+        .execute(&mut *tx)
+        .await?;
+
+    // Compact remaining positions in the column.
+    let remaining_ids: Vec<Uuid> = sqlx::query_scalar(
+        r#"
+        SELECT id
+        FROM items
+        WHERE column_id = $1 AND organization_id = $2
+        ORDER BY position ASC, created_at ASC
+        FOR UPDATE
+        "#,
+    )
+    .bind(column_id)
+    .bind(auth.organization_id)
+    .fetch_all(&mut *tx)
+    .await?;
+
+    for (idx, id) in remaining_ids.into_iter().enumerate() {
+        sqlx::query("UPDATE items SET position = $1 WHERE id = $2 AND organization_id = $3")
+            .bind(idx as i32)
+            .bind(id)
+            .bind(auth.organization_id)
+            .execute(&mut *tx)
+            .await?;
+    }
+
+    if let Some(sid) = sprint_id {
+        recalculate_active_sprint_snapshot(&mut tx, auth.organization_id, sid).await?;
+    }
+
+    tx.commit().await?;
+    Ok(StatusCode::NO_CONTENT)
 }
