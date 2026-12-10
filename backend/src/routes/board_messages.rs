@@ -336,6 +336,7 @@ pub async fn create_board_message(
     .fetch_one(&mut *tx)
     .await?;
 
+    let create_reason = title.as_ref().map(|t| format!("title: {t}"));
     record_communication_revision_tx(
         &mut tx,
         RevisionInsert {
@@ -348,7 +349,7 @@ pub async fn create_board_message(
             actor_user_id: Some(auth.user_id),
             previous_body: None,
             new_body: Some(&body),
-            reason: None,
+            reason: create_reason.as_deref(),
         },
     )
     .await?;
@@ -593,6 +594,18 @@ pub async fn update_board_message(
     };
 
     if body_changed {
+        let title_change_reason = if next_title != existing.title {
+            match (&existing.title, &next_title) {
+                (Some(old_t), Some(new_t)) => {
+                    Some(format!("title changed: \"{old_t}\" -> \"{new_t}\""))
+                }
+                (Some(old_t), None) => Some(format!("title cleared: \"{old_t}\"")),
+                (None, Some(new_t)) => Some(format!("title set: \"{new_t}\"")),
+                (None, None) => None,
+            }
+        } else {
+            None
+        };
         record_communication_revision_tx(
             &mut tx,
             RevisionInsert {
@@ -605,7 +618,7 @@ pub async fn update_board_message(
                 actor_user_id: Some(auth.user_id),
                 previous_body: Some(&existing.body),
                 new_body: Some(&next_body),
-                reason: None,
+                reason: title_change_reason.as_deref(),
             },
         )
         .await?;
@@ -728,6 +741,13 @@ pub async fn delete_board_message(
     .execute(&mut *tx)
     .await?;
 
+    let delete_reason = match (&reason, &existing.title) {
+        (Some(r), Some(t)) => Some(format!("{r} (title: {t})")),
+        (Some(r), None) => Some(r.clone()),
+        (None, Some(t)) => Some(format!("title: {t}")),
+        (None, None) => None,
+    };
+
     record_communication_revision_tx(
         &mut tx,
         RevisionInsert {
@@ -740,7 +760,7 @@ pub async fn delete_board_message(
             actor_user_id: Some(auth.user_id),
             previous_body: Some(&existing.body),
             new_body: None,
-            reason: reason.as_deref(),
+            reason: delete_reason.as_deref(),
         },
     )
     .await?;
@@ -818,7 +838,23 @@ pub async fn promote_board_message(
             .fetch_one(&mut *tx)
             .await?;
 
-            if let Some(def) = board_default {
+            let valid_default = match board_default {
+                Some(def)
+                    if validate_board_item_type_tx(
+                        &mut tx,
+                        auth.organization_id,
+                        existing.board_id,
+                        &def,
+                    )
+                    .await
+                    .is_ok() =>
+                {
+                    Some(def)
+                }
+                _ => None,
+            };
+
+            if let Some(def) = valid_default {
                 def
             } else {
                 let first_allowed: Option<String> = sqlx::query_scalar(
@@ -883,6 +919,15 @@ pub async fn promote_board_message(
         if !user_ok {
             return Err(AppError::BadRequest(
                 "assignee_user_id does not belong to this organization".to_string(),
+            ));
+        }
+
+        let accessible_users =
+            load_board_accessible_user_ids_tx(&mut tx, auth.organization_id, existing.board_id)
+                .await?;
+        if !accessible_users.contains(&assignee_user_id) {
+            return Err(AppError::BadRequest(
+                "assignee_user_id does not have access to this board".to_string(),
             ));
         }
     }

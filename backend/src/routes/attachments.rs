@@ -238,7 +238,7 @@ pub async fn upload_item_attachment(
         .put(&storage_key, &parsed.bytes)
         .await?;
 
-    let created_at = sqlx::query_scalar::<_, DateTime<Utc>>(
+    let created_at = match sqlx::query_scalar::<_, DateTime<Utc>>(
         r#"
         INSERT INTO attachments (
             id, organization_id, board_id, item_id, board_message_id,
@@ -259,7 +259,14 @@ pub async fn upload_item_attachment(
     .bind(&parsed.sha256)
     .bind(&storage_key)
     .fetch_one(&state.db)
-    .await?;
+    .await
+    {
+        Ok(ts) => ts,
+        Err(err) => {
+            let _ = state.attachment_storage.delete(&storage_key).await;
+            return Err(err.into());
+        }
+    };
 
     Ok((
         StatusCode::CREATED,
@@ -373,7 +380,7 @@ pub async fn upload_board_message_attachment(
         .put(&storage_key, &parsed.bytes)
         .await?;
 
-    let created_at = sqlx::query_scalar::<_, DateTime<Utc>>(
+    let created_at = match sqlx::query_scalar::<_, DateTime<Utc>>(
         r#"
         INSERT INTO attachments (
             id, organization_id, board_id, item_id, board_message_id,
@@ -394,7 +401,14 @@ pub async fn upload_board_message_attachment(
     .bind(&parsed.sha256)
     .bind(&storage_key)
     .fetch_one(&state.db)
-    .await?;
+    .await
+    {
+        Ok(ts) => ts,
+        Err(err) => {
+            let _ = state.attachment_storage.delete(&storage_key).await;
+            return Err(err.into());
+        }
+    };
 
     Ok((
         StatusCode::CREATED,

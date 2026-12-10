@@ -519,3 +519,165 @@ async fn demo_workspace_seeds_board_notes_replies_and_edited_audit_trail() {
         .iter()
         .any(|r| r["entity_type"] == "item_comment" && r["action"] == "edited"));
 }
+
+#[tokio::test]
+async fn board_message_title_audit_and_restricted_promote_assignee_guard() {
+    let app = setup_app().await;
+    let (owner_cookie, _owner_id, org_board_id) = register_tenant(&app, "m5_hardening_owner").await;
+    let (eng_admin_cookie, eng_admin_id) =
+        invite_user(&app, &owner_cookie, "hardening_eng_admin", "admin").await;
+    let (hr_lead_cookie, hr_lead_id) =
+        invite_user(&app, &owner_cookie, "hardening_hr_lead", "member").await;
+
+    // 1. Title audit trail: create titled note -> edit title only -> delete with reason.
+    let (create_st, _, created_msg) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/v1/boards/{org_board_id}/messages"),
+        Some(&owner_cookie),
+        Some(json!({
+            "title": "Abusive initial title",
+            "body": "Innocent body text"
+        })),
+    )
+    .await;
+    assert_eq!(create_st, StatusCode::CREATED);
+    let msg_id = created_msg["id"].as_str().unwrap().to_string();
+
+    let (edit_st, _, edited_msg) = send_json(
+        &app,
+        Method::PATCH,
+        &format!("/api/v1/board-messages/{msg_id}"),
+        Some(&owner_cookie),
+        Some(json!({
+            "title": "Sanitized title"
+        })),
+    )
+    .await;
+    assert_eq!(edit_st, StatusCode::OK);
+    assert_eq!(edited_msg["title"], "Sanitized title");
+
+    let (del_st, _, _) = send_json(
+        &app,
+        Method::DELETE,
+        &format!("/api/v1/board-messages/{msg_id}"),
+        Some(&owner_cookie),
+        Some(json!({ "reason": "hr_review" })),
+    )
+    .await;
+    assert_eq!(del_st, StatusCode::NO_CONTENT);
+
+    let (audit_st, _, audit) = send_json(
+        &app,
+        Method::GET,
+        &format!("/api/v1/boards/{org_board_id}/communication-audit?entity_id={msg_id}"),
+        Some(&owner_cookie),
+        None,
+    )
+    .await;
+    assert_eq!(audit_st, StatusCode::OK);
+    let revs = audit["revisions"].as_array().unwrap();
+    assert!(revs.iter().any(|r| r["action"] == "created"
+        && r["reason"]
+            .as_str()
+            .unwrap_or("")
+            .contains("Abusive initial title")));
+    assert!(revs.iter().any(|r| r["action"] == "edited"
+        && r["reason"]
+            .as_str()
+            .unwrap_or("")
+            .contains("Abusive initial title")
+        && r["reason"]
+            .as_str()
+            .unwrap_or("")
+            .contains("Sanitized title")));
+    assert!(revs.iter().any(|r| r["action"] == "deleted"
+        && r["reason"].as_str().unwrap_or("").contains("hr_review")
+        && r["reason"]
+            .as_str()
+            .unwrap_or("")
+            .contains("Sanitized title")));
+
+    // 2. Restricted HR board promotion rejects assigning a non-HR admin and leaks zero notifications.
+    let (_, _, hr_team) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/teams",
+        Some(&owner_cookie),
+        Some(json!({
+            "name": "HR Confidential",
+            "leader_user_id": hr_lead_id
+        })),
+    )
+    .await;
+    let hr_team_id = hr_team["id"].as_str().unwrap().to_string();
+
+    let (_, _, hr_board) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/boards",
+        Some(&owner_cookie),
+        Some(json!({
+            "name": "HR Cases",
+            "visibility": "restricted",
+            "allowed_team_ids": [hr_team_id]
+        })),
+    )
+    .await;
+    let hr_board_id = hr_board["id"].as_str().unwrap().to_string();
+
+    let (hr_note_st, _, hr_note) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/v1/boards/{hr_board_id}/messages"),
+        Some(&hr_lead_cookie),
+        Some(json!({
+            "title": "Confidential investigation #42",
+            "body": "Follow up with legal."
+        })),
+    )
+    .await;
+    assert_eq!(hr_note_st, StatusCode::CREATED);
+    let hr_note_id = hr_note["id"].as_str().unwrap().to_string();
+
+    // Attempting to assign unauthorized non-HR admin on promote is rejected (400 Bad Request).
+    let (bad_promote_st, _, _) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/v1/board-messages/{hr_note_id}/promote"),
+        Some(&hr_lead_cookie),
+        Some(json!({
+            "assignee_user_id": eng_admin_id
+        })),
+    )
+    .await;
+    assert_eq!(bad_promote_st, StatusCode::BAD_REQUEST);
+
+    let (_, _, admin_notifs) = send_json(
+        &app,
+        Method::GET,
+        "/api/v1/notifications",
+        Some(&eng_admin_cookie),
+        None,
+    )
+    .await;
+    assert!(!admin_notifs["notifications"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|n| n["payload"]["board_id"] == hr_board_id));
+
+    // Promoting with authorized HR Lead assignee succeeds (201 Created).
+    let (ok_promote_st, _, promoted) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/v1/board-messages/{hr_note_id}/promote"),
+        Some(&hr_lead_cookie),
+        Some(json!({
+            "assignee_user_id": hr_lead_id
+        })),
+    )
+    .await;
+    assert_eq!(ok_promote_st, StatusCode::CREATED);
+    assert_eq!(promoted["item"]["assignee_user_id"], hr_lead_id);
+}

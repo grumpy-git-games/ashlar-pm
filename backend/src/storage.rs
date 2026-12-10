@@ -16,6 +16,7 @@ pub type StorageFuture<'a, T> = Pin<Box<dyn Future<Output = AppResult<T>> + Send
 pub trait AttachmentStorage: Send + Sync {
     fn put<'a>(&'a self, storage_key: &'a str, bytes: &'a [u8]) -> StorageFuture<'a, ()>;
     fn get<'a>(&'a self, storage_key: &'a str) -> StorageFuture<'a, Vec<u8>>;
+    fn delete<'a>(&'a self, storage_key: &'a str) -> StorageFuture<'a, ()>;
     fn delete_org_prefix<'a>(&'a self, organization_id: Uuid) -> StorageFuture<'a, ()>;
 }
 
@@ -89,6 +90,19 @@ impl AttachmentStorage for LocalFsStorage {
                 )),
                 Err(err) => Err(AppError::Internal(format!(
                     "failed to read attachment blob: {err}"
+                ))),
+            }
+        })
+    }
+
+    fn delete<'a>(&'a self, storage_key: &'a str) -> StorageFuture<'a, ()> {
+        Box::pin(async move {
+            let full_path = self.resolve_safe_path(storage_key)?;
+            match tokio::fs::remove_file(&full_path).await {
+                Ok(()) => Ok(()),
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                Err(err) => Err(AppError::Internal(format!(
+                    "failed to remove attachment blob: {err}"
                 ))),
             }
         })
