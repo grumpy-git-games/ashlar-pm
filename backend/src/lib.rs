@@ -147,6 +147,16 @@ pub fn build_router_with_static(state: AppState, static_dir: Option<&Path>) -> R
             post(routes::notifications::mark_notification_read),
         )
         .route(
+            "/board-categories",
+            get(routes::board_categories::list_board_categories)
+                .post(routes::board_categories::create_board_category),
+        )
+        .route(
+            "/board-categories/{id}",
+            patch(routes::board_categories::update_board_category)
+                .delete(routes::board_categories::delete_board_category),
+        )
+        .route(
             "/boards",
             get(routes::boards::list_boards).post(routes::boards::create_board),
         )

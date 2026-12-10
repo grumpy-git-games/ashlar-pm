@@ -13,7 +13,7 @@ use sqlx::FromRow;
 use uuid::Uuid;
 
 use crate::{
-    auth::AuthUser,
+    auth::{ensure_board_access, AuthUser},
     error::{AppError, AppResult},
     models::BoardIntakeToken,
     AppState,
@@ -129,17 +129,7 @@ pub async fn list_intake_tokens(
     Path(board_id): Path<Uuid>,
 ) -> AppResult<Json<Vec<BoardIntakeToken>>> {
     auth.require_org_admin()?;
-    let board_exists: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM boards WHERE id = $1 AND organization_id = $2)",
-    )
-    .bind(board_id)
-    .bind(auth.organization_id)
-    .fetch_one(&state.db)
-    .await?;
-
-    if !board_exists {
-        return Err(AppError::NotFound("board not found".to_string()));
-    }
+    ensure_board_access(&state.db, &auth, board_id).await?;
 
     let tokens = sqlx::query_as::<_, BoardIntakeToken>(
         r#"
@@ -174,17 +164,7 @@ pub async fn create_intake_token(
         )));
     }
 
-    let board_exists: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM boards WHERE id = $1 AND organization_id = $2)",
-    )
-    .bind(board_id)
-    .bind(auth.organization_id)
-    .fetch_one(&state.db)
-    .await?;
-
-    if !board_exists {
-        return Err(AppError::NotFound("board not found".to_string()));
-    }
+    ensure_board_access(&state.db, &auth, board_id).await?;
 
     let plaintext_token = generate_intake_token();
     let token_hash = hash_intake_token(&plaintext_token);
@@ -219,6 +199,19 @@ pub async fn revoke_intake_token(
     Path(token_id): Path<Uuid>,
 ) -> AppResult<StatusCode> {
     auth.require_org_admin()?;
+    let board_id: Option<Uuid> = sqlx::query_scalar(
+        "SELECT board_id FROM board_intake_tokens WHERE id = $1 AND organization_id = $2",
+    )
+    .bind(token_id)
+    .bind(auth.organization_id)
+    .fetch_optional(&state.db)
+    .await?;
+    let board_id =
+        board_id.ok_or_else(|| AppError::NotFound("intake token not found".to_string()))?;
+    ensure_board_access(&state.db, &auth, board_id)
+        .await
+        .map_err(|_| AppError::NotFound("intake token not found".to_string()))?;
+
     let result = sqlx::query(
         r#"
         UPDATE board_intake_tokens

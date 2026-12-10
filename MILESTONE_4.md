@@ -2,7 +2,7 @@
 
 Ensure `fix/m3-hardening` is merged to `main`, then create branch `feat/milestone-4` and execute these slices sequentially. Run all verification checks in `AGENTS.md` before each commit.
 
-- [ ] **Slice 1: Milestone 4 Migrations, Flexible Board Categories & Confidential Board Privacy**
+- [x] **Slice 1: Milestone 4 Migrations, Flexible Board Categories & Confidential Board Privacy**
   - Add SQLx migration `0005_milestone_4.sql` creating `board_categories`, `organization_item_types` (with backfill of `task`/`bug`/`deal` and composite FK on `items`), `board_item_types`, `board_custom_fields`, `board_members`, and extensions to `boards`, `items` (`parent_item_id`, `due_date`, `custom_fields`), `teams`, and `team_members`.
   - Implement `board_categories` CRUD (`GET/POST/PATCH/DELETE /api/v1/board-categories`) and seed system item types on new org registration.
   - Upgrade `boards` visibility (`'org'` vs `'restricted'`), `board_members` named-user access, and `ensure_board_access` so non-member `admin` users cannot view confidential/restricted boards (while org `owner` retains recovery access).

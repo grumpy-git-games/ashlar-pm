@@ -5,7 +5,7 @@ use axum::{
 };
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use sqlx::FromRow;
+use sqlx::{FromRow, Postgres, Transaction};
 use uuid::Uuid;
 
 use crate::{
@@ -87,6 +87,94 @@ fn is_unique_violation(err: &sqlx::Error) -> bool {
         sqlx::Error::Database(db_err) => db_err.code().as_deref() == Some("23505"),
         _ => false,
     }
+}
+
+struct DefaultItemTypeSeed {
+    slug: &'static str,
+    label: &'static str,
+    color: &'static str,
+    icon: &'static str,
+    show_bug_fields: bool,
+    show_story_points: bool,
+    show_deal_fields: bool,
+    show_due_date: bool,
+    contact_field_label: Option<&'static str>,
+    position: i32,
+}
+
+/// Idempotently seeds the 3 system item types (`task`, `bug`, `deal`) for an organization.
+pub async fn seed_default_item_types_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    organization_id: Uuid,
+) -> AppResult<()> {
+    const DEFAULTS: &[DefaultItemTypeSeed] = &[
+        DefaultItemTypeSeed {
+            slug: "task",
+            label: "Task",
+            color: "sky",
+            icon: "check-square",
+            show_bug_fields: false,
+            show_story_points: true,
+            show_deal_fields: false,
+            show_due_date: true,
+            contact_field_label: None,
+            position: 0,
+        },
+        DefaultItemTypeSeed {
+            slug: "bug",
+            label: "Bug",
+            color: "rose",
+            icon: "bug",
+            show_bug_fields: true,
+            show_story_points: true,
+            show_deal_fields: false,
+            show_due_date: true,
+            contact_field_label: None,
+            position: 1,
+        },
+        DefaultItemTypeSeed {
+            slug: "deal",
+            label: "Deal",
+            color: "brass",
+            icon: "briefcase",
+            show_bug_fields: false,
+            show_story_points: false,
+            show_deal_fields: true,
+            show_due_date: true,
+            contact_field_label: Some("Partner Contact"),
+            position: 2,
+        },
+    ];
+
+    for def in DEFAULTS {
+        sqlx::query(
+            r#"
+            INSERT INTO organization_item_types (
+                id, organization_id, slug, label, color, icon,
+                show_bug_fields, show_story_points, show_deal_fields, show_due_date,
+                contact_field_label, is_system, position
+            )
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, true, $12)
+            ON CONFLICT (organization_id, slug) DO NOTHING
+            "#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(organization_id)
+        .bind(def.slug)
+        .bind(def.label)
+        .bind(def.color)
+        .bind(def.icon)
+        .bind(def.show_bug_fields)
+        .bind(def.show_story_points)
+        .bind(def.show_deal_fields)
+        .bind(def.show_due_date)
+        .bind(def.contact_field_label)
+        .bind(def.position)
+        .execute(&mut **tx)
+        .await?;
+    }
+
+    Ok(())
 }
 
 pub async fn register(
@@ -208,6 +296,8 @@ pub async fn register(
     .bind(user.id)
     .execute(&mut *tx)
     .await?;
+
+    seed_default_item_types_tx(&mut tx, org.id).await?;
 
     let board_id = Uuid::new_v4();
     sqlx::query(

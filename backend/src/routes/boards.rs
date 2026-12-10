@@ -9,16 +9,21 @@ use uuid::Uuid;
 use crate::{
     auth::{ensure_board_access, AuthUser},
     error::{AppError, AppResult},
-    models::{Board, Column, Item},
+    models::{deserialize_double_option, Board, Column, Item},
     AppState,
 };
+
+const VALID_BOARD_VISIBILITIES: &[&str] = &["org", "restricted"];
 
 #[derive(Deserialize)]
 pub struct CreateBoardRequest {
     pub name: String,
     pub description: Option<String>,
     pub gamification_enabled: Option<bool>,
+    pub category_id: Option<Uuid>,
+    pub visibility: Option<String>,
     pub allowed_team_ids: Option<Vec<Uuid>>,
+    pub allowed_user_ids: Option<Vec<Uuid>>,
 }
 
 #[derive(Deserialize)]
@@ -26,7 +31,11 @@ pub struct UpdateBoardRequest {
     pub name: Option<String>,
     pub description: Option<String>,
     pub gamification_enabled: Option<bool>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    pub category_id: Option<Option<Uuid>>,
+    pub visibility: Option<String>,
     pub allowed_team_ids: Option<Vec<Uuid>>,
+    pub allowed_user_ids: Option<Vec<Uuid>>,
 }
 
 #[derive(Deserialize)]
@@ -66,7 +75,7 @@ pub async fn list_boards(
     auth: AuthUser,
     State(state): State<AppState>,
 ) -> AppResult<Json<Vec<Board>>> {
-    let boards = if auth.is_org_admin() {
+    let boards = if auth.is_org_owner() {
         sqlx::query_as::<_, Board>(
             r#"
             SELECT
@@ -75,6 +84,9 @@ pub async fn list_boards(
                 b.name,
                 b.description,
                 b.gamification_enabled,
+                b.category_id,
+                b.visibility,
+                b.default_item_type,
                 COALESCE(
                     ARRAY(
                         SELECT bt.team_id
@@ -84,6 +96,24 @@ pub async fn list_boards(
                     ),
                     ARRAY[]::UUID[]
                 ) AS allowed_team_ids,
+                COALESCE(
+                    ARRAY(
+                        SELECT bm.user_id
+                        FROM board_members bm
+                        WHERE bm.board_id = b.id AND bm.organization_id = b.organization_id
+                        ORDER BY bm.user_id
+                    ),
+                    ARRAY[]::UUID[]
+                ) AS allowed_user_ids,
+                COALESCE(
+                    ARRAY(
+                        SELECT bit.item_type_slug
+                        FROM board_item_types bit
+                        WHERE bit.board_id = b.id AND bit.organization_id = b.organization_id
+                        ORDER BY bit.item_type_slug
+                    ),
+                    ARRAY[]::TEXT[]
+                ) AS allowed_item_types,
                 b.created_at
             FROM boards b
             WHERE b.organization_id = $1
@@ -102,6 +132,9 @@ pub async fn list_boards(
                 b.name,
                 b.description,
                 b.gamification_enabled,
+                b.category_id,
+                b.visibility,
+                b.default_item_type,
                 COALESCE(
                     ARRAY(
                         SELECT bt.team_id
@@ -111,14 +144,29 @@ pub async fn list_boards(
                     ),
                     ARRAY[]::UUID[]
                 ) AS allowed_team_ids,
+                COALESCE(
+                    ARRAY(
+                        SELECT bm.user_id
+                        FROM board_members bm
+                        WHERE bm.board_id = b.id AND bm.organization_id = b.organization_id
+                        ORDER BY bm.user_id
+                    ),
+                    ARRAY[]::UUID[]
+                ) AS allowed_user_ids,
+                COALESCE(
+                    ARRAY(
+                        SELECT bit.item_type_slug
+                        FROM board_item_types bit
+                        WHERE bit.board_id = b.id AND bit.organization_id = b.organization_id
+                        ORDER BY bit.item_type_slug
+                    ),
+                    ARRAY[]::TEXT[]
+                ) AS allowed_item_types,
                 b.created_at
             FROM boards b
             WHERE b.organization_id = $1
               AND (
-                  NOT EXISTS (
-                      SELECT 1 FROM board_teams bt
-                      WHERE bt.board_id = b.id AND bt.organization_id = b.organization_id
-                  )
+                  b.visibility = 'org'
                   OR EXISTS (
                       SELECT 1
                       FROM board_teams bt
@@ -127,6 +175,13 @@ pub async fn list_boards(
                       WHERE bt.board_id = b.id
                         AND bt.organization_id = b.organization_id
                         AND tm.user_id = $2
+                  )
+                  OR EXISTS (
+                      SELECT 1
+                      FROM board_members bm
+                      WHERE bm.board_id = b.id
+                        AND bm.organization_id = b.organization_id
+                        AND bm.user_id = $2
                   )
               )
             ORDER BY b.created_at ASC
@@ -151,24 +206,76 @@ pub async fn create_board(
         return Err(AppError::BadRequest("board name is required".to_string()));
     }
 
-    if payload
+    let has_team_restrictions = payload
         .allowed_team_ids
         .as_ref()
-        .is_some_and(|ids| !ids.is_empty())
-    {
+        .is_some_and(|ids| !ids.is_empty());
+    let has_user_restrictions = payload
+        .allowed_user_ids
+        .as_ref()
+        .is_some_and(|ids| !ids.is_empty());
+
+    let visibility = match payload.visibility.as_deref().map(str::trim) {
+        Some(v) => {
+            if !VALID_BOARD_VISIBILITIES.contains(&v) {
+                return Err(AppError::BadRequest(format!(
+                    "invalid visibility: must be one of {}",
+                    VALID_BOARD_VISIBILITIES.join(", ")
+                )));
+            }
+            v.to_string()
+        }
+        None => {
+            if has_team_restrictions || has_user_restrictions {
+                "restricted".to_string()
+            } else {
+                "org".to_string()
+            }
+        }
+    };
+
+    if visibility == "org" && (has_team_restrictions || has_user_restrictions) {
+        return Err(AppError::BadRequest(
+            "org-visible boards cannot specify allowed_team_ids or allowed_user_ids; set visibility to 'restricted'"
+                .to_string(),
+        ));
+    }
+
+    if visibility == "restricted" {
         auth.require_org_admin()?;
     }
 
     let mut tx = state.db.begin().await?;
+
+    if let Some(cat_id) = payload.category_id {
+        let valid_cat: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM board_categories WHERE id = $1 AND organization_id = $2)",
+        )
+        .bind(cat_id)
+        .bind(auth.organization_id)
+        .fetch_one(&mut *tx)
+        .await?;
+        if !valid_cat {
+            return Err(AppError::BadRequest(
+                "category_id does not belong to this organization".to_string(),
+            ));
+        }
+    }
+
     let board_id = Uuid::new_v4();
 
     let mut board = sqlx::query_as::<_, Board>(
         r#"
-        INSERT INTO boards (id, organization_id, name, description, gamification_enabled)
-        VALUES ($1, $2, $3, $4, $5)
+        INSERT INTO boards (
+            id, organization_id, name, description, gamification_enabled, category_id, visibility
+        )
+        VALUES ($1, $2, $3, $4, $5, $6, $7)
         RETURNING
             id, organization_id, name, description, gamification_enabled,
+            category_id, visibility, default_item_type,
             ARRAY[]::UUID[] AS allowed_team_ids,
+            ARRAY[]::UUID[] AS allowed_user_ids,
+            ARRAY[]::TEXT[] AS allowed_item_types,
             created_at
         "#,
     )
@@ -177,6 +284,8 @@ pub async fn create_board(
     .bind(&name)
     .bind(payload.description.as_deref().map(str::trim))
     .bind(payload.gamification_enabled.unwrap_or(false))
+    .bind(payload.category_id)
+    .bind(&visibility)
     .fetch_one(&mut *tx)
     .await?;
 
@@ -206,6 +315,34 @@ pub async fn create_board(
             .await?;
         }
         board.allowed_team_ids = team_ids;
+    }
+
+    if let Some(mut user_ids) = payload.allowed_user_ids {
+        user_ids.sort();
+        user_ids.dedup();
+        for &user_id in &user_ids {
+            let valid_user: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM organization_members WHERE organization_id = $1 AND user_id = $2)",
+            )
+            .bind(auth.organization_id)
+            .bind(user_id)
+            .fetch_one(&mut *tx)
+            .await?;
+            if !valid_user {
+                return Err(AppError::BadRequest(
+                    "user in allowed_user_ids does not belong to this organization".to_string(),
+                ));
+            }
+            sqlx::query(
+                "INSERT INTO board_members (board_id, organization_id, user_id) VALUES ($1, $2, $3)",
+            )
+            .bind(board.id)
+            .bind(auth.organization_id)
+            .bind(user_id)
+            .execute(&mut *tx)
+            .await?;
+        }
+        board.allowed_user_ids = user_ids;
     }
 
     let default_columns = [
@@ -243,7 +380,10 @@ pub async fn update_board(
     Path(board_id): Path<Uuid>,
     Json(payload): Json<UpdateBoardRequest>,
 ) -> AppResult<Json<Board>> {
-    if payload.allowed_team_ids.is_some() {
+    if payload.visibility.is_some()
+        || payload.allowed_team_ids.is_some()
+        || payload.allowed_user_ids.is_some()
+    {
         auth.require_org_admin()?;
     }
 
@@ -254,6 +394,7 @@ pub async fn update_board(
         r#"
         SELECT
             b.id, b.organization_id, b.name, b.description, b.gamification_enabled,
+            b.category_id, b.visibility, b.default_item_type,
             COALESCE(
                 ARRAY(
                     SELECT bt.team_id
@@ -263,6 +404,24 @@ pub async fn update_board(
                 ),
                 ARRAY[]::UUID[]
             ) AS allowed_team_ids,
+            COALESCE(
+                ARRAY(
+                    SELECT bm.user_id
+                    FROM board_members bm
+                    WHERE bm.board_id = b.id AND bm.organization_id = b.organization_id
+                    ORDER BY bm.user_id
+                ),
+                ARRAY[]::UUID[]
+            ) AS allowed_user_ids,
+            COALESCE(
+                ARRAY(
+                    SELECT bit.item_type_slug
+                    FROM board_item_types bit
+                    WHERE bit.board_id = b.id AND bit.organization_id = b.organization_id
+                    ORDER BY bit.item_type_slug
+                ),
+                ARRAY[]::TEXT[]
+            ) AS allowed_item_types,
             b.created_at
         FROM boards b
         WHERE b.id = $1 AND b.organization_id = $2
@@ -297,62 +456,183 @@ pub async fn update_board(
         .gamification_enabled
         .unwrap_or(existing.gamification_enabled);
 
-    let next_allowed_teams = match payload.allowed_team_ids {
-        Some(mut team_ids) => {
-            team_ids.sort();
-            team_ids.dedup();
-            sqlx::query("DELETE FROM board_teams WHERE board_id = $1 AND organization_id = $2")
-                .bind(board_id)
-                .bind(auth.organization_id)
-                .execute(&mut *tx)
-                .await?;
-            for &team_id in &team_ids {
-                let valid_team: bool = sqlx::query_scalar(
-                    "SELECT EXISTS(SELECT 1 FROM teams WHERE id = $1 AND organization_id = $2)",
-                )
-                .bind(team_id)
-                .bind(auth.organization_id)
-                .fetch_one(&mut *tx)
-                .await?;
-                if !valid_team {
-                    return Err(AppError::BadRequest(
-                        "team in allowed_team_ids does not belong to this organization".to_string(),
-                    ));
-                }
-                sqlx::query(
-                    "INSERT INTO board_teams (board_id, organization_id, team_id) VALUES ($1, $2, $3)",
-                )
-                .bind(board_id)
-                .bind(auth.organization_id)
-                .bind(team_id)
-                .execute(&mut *tx)
-                .await?;
+    let next_category_id = match payload.category_id {
+        Some(Some(cat_id)) => {
+            let valid_cat: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM board_categories WHERE id = $1 AND organization_id = $2)",
+            )
+            .bind(cat_id)
+            .bind(auth.organization_id)
+            .fetch_one(&mut *tx)
+            .await?;
+            if !valid_cat {
+                return Err(AppError::BadRequest(
+                    "category_id does not belong to this organization".to_string(),
+                ));
             }
-            team_ids
+            Some(cat_id)
         }
-        None => existing.allowed_team_ids,
+        Some(None) => None,
+        None => existing.category_id,
+    };
+
+    let payload_has_teams = payload
+        .allowed_team_ids
+        .as_ref()
+        .is_some_and(|ids| !ids.is_empty());
+    let payload_has_users = payload
+        .allowed_user_ids
+        .as_ref()
+        .is_some_and(|ids| !ids.is_empty());
+
+    let next_visibility = match payload.visibility.as_deref().map(str::trim) {
+        Some(v) => {
+            if !VALID_BOARD_VISIBILITIES.contains(&v) {
+                return Err(AppError::BadRequest(format!(
+                    "invalid visibility: must be one of {}",
+                    VALID_BOARD_VISIBILITIES.join(", ")
+                )));
+            }
+            v.to_string()
+        }
+        None => {
+            if existing.visibility == "org" && (payload_has_teams || payload_has_users) {
+                "restricted".to_string()
+            } else {
+                existing.visibility.clone()
+            }
+        }
+    };
+
+    if next_visibility == "org" && (payload_has_teams || payload_has_users) {
+        return Err(AppError::BadRequest(
+            "org-visible boards cannot specify allowed_team_ids or allowed_user_ids; set visibility to 'restricted'"
+                .to_string(),
+        ));
+    }
+
+    let next_allowed_teams = if next_visibility == "org" {
+        sqlx::query("DELETE FROM board_teams WHERE board_id = $1 AND organization_id = $2")
+            .bind(board_id)
+            .bind(auth.organization_id)
+            .execute(&mut *tx)
+            .await?;
+        Vec::new()
+    } else {
+        match payload.allowed_team_ids {
+            Some(mut team_ids) => {
+                team_ids.sort();
+                team_ids.dedup();
+                sqlx::query("DELETE FROM board_teams WHERE board_id = $1 AND organization_id = $2")
+                    .bind(board_id)
+                    .bind(auth.organization_id)
+                    .execute(&mut *tx)
+                    .await?;
+                for &team_id in &team_ids {
+                    let valid_team: bool = sqlx::query_scalar(
+                        "SELECT EXISTS(SELECT 1 FROM teams WHERE id = $1 AND organization_id = $2)",
+                    )
+                    .bind(team_id)
+                    .bind(auth.organization_id)
+                    .fetch_one(&mut *tx)
+                    .await?;
+                    if !valid_team {
+                        return Err(AppError::BadRequest(
+                            "team in allowed_team_ids does not belong to this organization"
+                                .to_string(),
+                        ));
+                    }
+                    sqlx::query(
+                        "INSERT INTO board_teams (board_id, organization_id, team_id) VALUES ($1, $2, $3)",
+                    )
+                    .bind(board_id)
+                    .bind(auth.organization_id)
+                    .bind(team_id)
+                    .execute(&mut *tx)
+                    .await?;
+                }
+                team_ids
+            }
+            None => existing.allowed_team_ids,
+        }
+    };
+
+    let next_allowed_users = if next_visibility == "org" {
+        sqlx::query("DELETE FROM board_members WHERE board_id = $1 AND organization_id = $2")
+            .bind(board_id)
+            .bind(auth.organization_id)
+            .execute(&mut *tx)
+            .await?;
+        Vec::new()
+    } else {
+        match payload.allowed_user_ids {
+            Some(mut user_ids) => {
+                user_ids.sort();
+                user_ids.dedup();
+                sqlx::query(
+                    "DELETE FROM board_members WHERE board_id = $1 AND organization_id = $2",
+                )
+                .bind(board_id)
+                .bind(auth.organization_id)
+                .execute(&mut *tx)
+                .await?;
+                for &user_id in &user_ids {
+                    let valid_user: bool = sqlx::query_scalar(
+                        "SELECT EXISTS(SELECT 1 FROM organization_members WHERE organization_id = $1 AND user_id = $2)",
+                    )
+                    .bind(auth.organization_id)
+                    .bind(user_id)
+                    .fetch_one(&mut *tx)
+                    .await?;
+                    if !valid_user {
+                        return Err(AppError::BadRequest(
+                            "user in allowed_user_ids does not belong to this organization"
+                                .to_string(),
+                        ));
+                    }
+                    sqlx::query(
+                        "INSERT INTO board_members (board_id, organization_id, user_id) VALUES ($1, $2, $3)",
+                    )
+                    .bind(board_id)
+                    .bind(auth.organization_id)
+                    .bind(user_id)
+                    .execute(&mut *tx)
+                    .await?;
+                }
+                user_ids
+            }
+            None => existing.allowed_user_ids,
+        }
     };
 
     let mut updated = sqlx::query_as::<_, Board>(
         r#"
         UPDATE boards
-        SET name = $1, description = $2, gamification_enabled = $3
-        WHERE id = $4 AND organization_id = $5
+        SET name = $1, description = $2, gamification_enabled = $3,
+            category_id = $4, visibility = $5
+        WHERE id = $6 AND organization_id = $7
         RETURNING
             id, organization_id, name, description, gamification_enabled,
+            category_id, visibility, default_item_type,
             ARRAY[]::UUID[] AS allowed_team_ids,
+            ARRAY[]::UUID[] AS allowed_user_ids,
+            ARRAY[]::TEXT[] AS allowed_item_types,
             created_at
         "#,
     )
     .bind(&next_name)
     .bind(&next_description)
     .bind(next_gamification)
+    .bind(next_category_id)
+    .bind(&next_visibility)
     .bind(board_id)
     .bind(auth.organization_id)
     .fetch_one(&mut *tx)
     .await?;
 
     updated.allowed_team_ids = next_allowed_teams;
+    updated.allowed_user_ids = next_allowed_users;
+    updated.allowed_item_types = existing.allowed_item_types;
 
     tx.commit().await?;
 
@@ -372,6 +652,7 @@ pub async fn get_board_state(
         r#"
         SELECT
             b.id, b.organization_id, b.name, b.description, b.gamification_enabled,
+            b.category_id, b.visibility, b.default_item_type,
             COALESCE(
                 ARRAY(
                     SELECT bt.team_id
@@ -381,6 +662,24 @@ pub async fn get_board_state(
                 ),
                 ARRAY[]::UUID[]
             ) AS allowed_team_ids,
+            COALESCE(
+                ARRAY(
+                    SELECT bm.user_id
+                    FROM board_members bm
+                    WHERE bm.board_id = b.id AND bm.organization_id = b.organization_id
+                    ORDER BY bm.user_id
+                ),
+                ARRAY[]::UUID[]
+            ) AS allowed_user_ids,
+            COALESCE(
+                ARRAY(
+                    SELECT bit.item_type_slug
+                    FROM board_item_types bit
+                    WHERE bit.board_id = b.id AND bit.organization_id = b.organization_id
+                    ORDER BY bit.item_type_slug
+                ),
+                ARRAY[]::TEXT[]
+            ) AS allowed_item_types,
             b.created_at
         FROM boards b
         WHERE b.id = $1 AND b.organization_id = $2
@@ -409,10 +708,10 @@ pub async fn get_board_state(
         sqlx::query_as::<_, Item>(
             r#"
             SELECT
-                id, organization_id, board_id, column_id, sprint_id,
+                id, organization_id, board_id, column_id, sprint_id, parent_item_id,
                 assignee_user_id, assignee_team_id, item_type, title,
                 description, priority, severity, build_version, story_points,
-                deal_value_cents, deal_contact, position, feedback_count,
+                deal_value_cents, deal_contact, due_date, custom_fields, position, feedback_count,
                 created_by, completed_at, archived_at, created_at, updated_at
             FROM items
             WHERE board_id = $1 AND organization_id = $2
@@ -427,10 +726,10 @@ pub async fn get_board_state(
         sqlx::query_as::<_, Item>(
             r#"
             SELECT
-                id, organization_id, board_id, column_id, sprint_id,
+                id, organization_id, board_id, column_id, sprint_id, parent_item_id,
                 assignee_user_id, assignee_team_id, item_type, title,
                 description, priority, severity, build_version, story_points,
-                deal_value_cents, deal_contact, position, feedback_count,
+                deal_value_cents, deal_contact, due_date, custom_fields, position, feedback_count,
                 created_by, completed_at, archived_at, created_at, updated_at
             FROM items
             WHERE board_id = $1 AND organization_id = $2 AND archived_at IS NULL
@@ -565,6 +864,7 @@ pub async fn get_release_notes(
         r#"
         SELECT
             b.id, b.organization_id, b.name, b.description, b.gamification_enabled,
+            b.category_id, b.visibility, b.default_item_type,
             COALESCE(
                 ARRAY(
                     SELECT bt.team_id
@@ -574,6 +874,24 @@ pub async fn get_release_notes(
                 ),
                 ARRAY[]::UUID[]
             ) AS allowed_team_ids,
+            COALESCE(
+                ARRAY(
+                    SELECT bm.user_id
+                    FROM board_members bm
+                    WHERE bm.board_id = b.id AND bm.organization_id = b.organization_id
+                    ORDER BY bm.user_id
+                ),
+                ARRAY[]::UUID[]
+            ) AS allowed_user_ids,
+            COALESCE(
+                ARRAY(
+                    SELECT bit.item_type_slug
+                    FROM board_item_types bit
+                    WHERE bit.board_id = b.id AND bit.organization_id = b.organization_id
+                    ORDER BY bit.item_type_slug
+                ),
+                ARRAY[]::TEXT[]
+            ) AS allowed_item_types,
             b.created_at
         FROM boards b
         WHERE b.id = $1 AND b.organization_id = $2
@@ -613,10 +931,10 @@ pub async fn get_release_notes(
     let done_items = sqlx::query_as::<_, Item>(
         r#"
         SELECT
-            i.id, i.organization_id, i.board_id, i.column_id, i.sprint_id,
+            i.id, i.organization_id, i.board_id, i.column_id, i.sprint_id, i.parent_item_id,
             i.assignee_user_id, i.assignee_team_id, i.item_type, i.title,
             i.description, i.priority, i.severity, i.build_version, i.story_points,
-            i.deal_value_cents, i.deal_contact, i.position, i.feedback_count,
+            i.deal_value_cents, i.deal_contact, i.due_date, i.custom_fields, i.position, i.feedback_count,
             i.created_by, i.completed_at, i.archived_at, i.created_at, i.updated_at
         FROM items i
         INNER JOIN columns c ON c.id = i.column_id AND c.organization_id = i.organization_id
@@ -683,6 +1001,7 @@ mod tests {
             board_id: Uuid::new_v4(),
             column_id: Uuid::new_v4(),
             sprint_id: None,
+            parent_item_id: None,
             assignee_user_id: None,
             assignee_team_id: None,
             item_type: item_type.to_string(),
@@ -702,6 +1021,8 @@ mod tests {
             } else {
                 None
             },
+            due_date: None,
+            custom_fields: serde_json::json!({}),
             position: 0,
             feedback_count: if item_type == "bug" { 2 } else { 0 },
             created_by: None,
@@ -709,6 +1030,8 @@ mod tests {
             archived_at: None,
             created_at: now,
             updated_at: now,
+            subtask_total: 0,
+            subtask_done: 0,
         }
     }
 

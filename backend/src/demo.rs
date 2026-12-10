@@ -6,7 +6,7 @@ use crate::{
     auth::{generate_session_token, hash_password},
     error::AppResult,
     notifications::{handle_assignment_transition_tx, AssignmentTransition, InAppDbSink},
-    routes::sprints::recalculate_active_sprint_snapshot,
+    routes::{auth::seed_default_item_types_tx, sprints::recalculate_active_sprint_snapshot},
 };
 
 pub const DEMO_USER_EMAIL: &str = "ashlar@example.com";
@@ -78,6 +78,7 @@ pub async fn seed_demo_workspace_if_needed(pool: &PgPool) -> AppResult<()> {
         .await?;
 
     let org_id = ensure_demo_org(&mut tx).await?;
+    seed_default_item_types_tx(&mut tx, org_id).await?;
     let user_id = ensure_demo_user(&mut tx, &password_hash).await?;
     ensure_demo_exclusive_membership(&mut tx, org_id, user_id).await?;
     let roster = ensure_demo_teammates(&mut tx, org_id, user_id, &teammate_password_hash).await?;
@@ -133,6 +134,12 @@ pub async fn reset_demo_workspace(
         .bind(demo_org_id)
         .execute(&mut *tx)
         .await?;
+
+    sqlx::query("DELETE FROM board_categories WHERE organization_id = $1")
+        .bind(demo_org_id)
+        .execute(&mut *tx)
+        .await?;
+    seed_default_item_types_tx(&mut tx, demo_org_id).await?;
 
     let roster =
         ensure_demo_teammates(&mut tx, demo_org_id, demo_user_id, &teammate_password_hash).await?;
@@ -888,8 +895,8 @@ async fn seed_biz_dev_board(
     let board_id = Uuid::new_v4();
     sqlx::query(
         r#"
-        INSERT INTO boards (id, organization_id, name, description, gamification_enabled)
-        VALUES ($1, $2, $3, $4, false)
+        INSERT INTO boards (id, organization_id, name, description, gamification_enabled, visibility)
+        VALUES ($1, $2, $3, $4, false, 'restricted')
         "#,
     )
     .bind(board_id)

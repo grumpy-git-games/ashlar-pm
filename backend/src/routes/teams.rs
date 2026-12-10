@@ -170,7 +170,7 @@ pub async fn list_teams(
 ) -> AppResult<Json<Vec<TeamWithMembers>>> {
     let teams = sqlx::query_as::<_, Team>(
         r#"
-        SELECT id, organization_id, name, description, leader_user_id, created_at
+        SELECT id, organization_id, name, description, team_type, parent_team_id, leader_user_id, created_at
         FROM teams
         WHERE organization_id = $1
         ORDER BY lower(name) ASC
@@ -213,7 +213,7 @@ pub async fn list_teams(
             });
     }
 
-    let triage_counts = if auth.is_org_admin() {
+    let triage_counts = if auth.is_org_owner() {
         sqlx::query_as::<_, TeamTriageCountRow>(
             r#"
             SELECT i.assignee_team_id AS team_id, COUNT(*) AS count
@@ -236,23 +236,27 @@ pub async fn list_teams(
             SELECT i.assignee_team_id AS team_id, COUNT(*) AS count
             FROM items i
             INNER JOIN columns c ON c.id = i.column_id AND c.organization_id = i.organization_id
+            INNER JOIN boards b ON b.id = i.board_id AND b.organization_id = i.organization_id
             WHERE i.organization_id = $1
               AND i.assignee_team_id IS NOT NULL
               AND i.assignee_user_id IS NULL
               AND i.archived_at IS NULL
               AND c.is_done_column = false
               AND (
-                  NOT EXISTS (
-                      SELECT 1 FROM board_teams bt
-                      WHERE bt.board_id = i.board_id AND bt.organization_id = i.organization_id
-                  )
+                  b.visibility = 'org'
                   OR EXISTS (
                       SELECT 1 FROM board_teams bt
                       INNER JOIN team_members tm
                           ON tm.team_id = bt.team_id AND tm.organization_id = bt.organization_id
-                      WHERE bt.board_id = i.board_id
-                        AND bt.organization_id = i.organization_id
+                      WHERE bt.board_id = b.id
+                        AND bt.organization_id = b.organization_id
                         AND tm.user_id = $2
+                  )
+                  OR EXISTS (
+                      SELECT 1 FROM board_members bm
+                      WHERE bm.board_id = b.id
+                        AND bm.organization_id = b.organization_id
+                        AND bm.user_id = $2
                   )
               )
             GROUP BY i.assignee_team_id
@@ -331,7 +335,7 @@ pub async fn create_team(
         r#"
         INSERT INTO teams (id, organization_id, name, description, leader_user_id)
         VALUES ($1, $2, $3, $4, $5)
-        RETURNING id, organization_id, name, description, leader_user_id, created_at
+        RETURNING id, organization_id, name, description, team_type, parent_team_id, leader_user_id, created_at
         "#,
     )
     .bind(team_id)
@@ -421,7 +425,7 @@ pub async fn update_team(
 
     let existing = sqlx::query_as::<_, Team>(
         r#"
-        SELECT id, organization_id, name, description, leader_user_id, created_at
+        SELECT id, organization_id, name, description, team_type, parent_team_id, leader_user_id, created_at
         FROM teams
         WHERE id = $1 AND organization_id = $2
         FOR UPDATE
@@ -481,7 +485,7 @@ pub async fn update_team(
         UPDATE teams
         SET name = $1, description = $2, leader_user_id = $3
         WHERE id = $4 AND organization_id = $5
-        RETURNING id, organization_id, name, description, leader_user_id, created_at
+        RETURNING id, organization_id, name, description, team_type, parent_team_id, leader_user_id, created_at
         "#,
     )
     .bind(&next_name)
@@ -583,21 +587,29 @@ pub async fn delete_team(
         return Err(AppError::NotFound("team not found".to_string()));
     }
 
-    // Prevent fail-open access: deleting the sole team attached to a restricted board
-    // would cascade-delete its last board_teams row and silently expose the board org-wide.
+    // Prevent accidental lockout: deleting the sole remaining team on a restricted board
+    // with no named board_members returns 409 Conflict.
     let is_sole_board_team: bool = sqlx::query_scalar(
         r#"
         SELECT EXISTS(
             SELECT 1
             FROM board_teams bt
+            INNER JOIN boards b ON b.id = bt.board_id AND b.organization_id = bt.organization_id
             WHERE bt.team_id = $1
               AND bt.organization_id = $2
+              AND b.visibility = 'restricted'
               AND NOT EXISTS (
                   SELECT 1
                   FROM board_teams other
                   WHERE other.board_id = bt.board_id
                     AND other.organization_id = bt.organization_id
                     AND other.team_id <> $1
+              )
+              AND NOT EXISTS (
+                  SELECT 1
+                  FROM board_members bm
+                  WHERE bm.board_id = bt.board_id
+                    AND bm.organization_id = bt.organization_id
               )
         )
         "#,
@@ -635,7 +647,7 @@ pub async fn add_team_member(
 
     let team = sqlx::query_as::<_, Team>(
         r#"
-        SELECT id, organization_id, name, description, leader_user_id, created_at
+        SELECT id, organization_id, name, description, team_type, parent_team_id, leader_user_id, created_at
         FROM teams
         WHERE id = $1 AND organization_id = $2
         FOR UPDATE
@@ -697,7 +709,7 @@ pub async fn remove_team_member(
 
     let team = sqlx::query_as::<_, Team>(
         r#"
-        SELECT id, organization_id, name, description, leader_user_id, created_at
+        SELECT id, organization_id, name, description, team_type, parent_team_id, leader_user_id, created_at
         FROM teams
         WHERE id = $1 AND organization_id = $2
         FOR UPDATE
@@ -764,7 +776,7 @@ pub async fn list_team_triage(
         return Err(AppError::NotFound("team not found".to_string()));
     }
 
-    let items = if auth.is_org_admin() {
+    let items = if auth.is_org_owner() {
         sqlx::query_as::<_, TeamTriageItem>(
             r#"
             SELECT
@@ -812,17 +824,20 @@ pub async fn list_team_triage(
               AND i.archived_at IS NULL
               AND c.is_done_column = false
               AND (
-                  NOT EXISTS (
-                      SELECT 1 FROM board_teams bt
-                      WHERE bt.board_id = i.board_id AND bt.organization_id = i.organization_id
-                  )
+                  b.visibility = 'org'
                   OR EXISTS (
                       SELECT 1 FROM board_teams bt
                       INNER JOIN team_members tm
                           ON tm.team_id = bt.team_id AND tm.organization_id = bt.organization_id
-                      WHERE bt.board_id = i.board_id
-                        AND bt.organization_id = i.organization_id
+                      WHERE bt.board_id = b.id
+                        AND bt.organization_id = b.organization_id
                         AND tm.user_id = $3
+                  )
+                  OR EXISTS (
+                      SELECT 1 FROM board_members bm
+                      WHERE bm.board_id = b.id
+                        AND bm.organization_id = b.organization_id
+                        AND bm.user_id = $3
                   )
               )
             ORDER BY

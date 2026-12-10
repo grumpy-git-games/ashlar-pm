@@ -354,7 +354,14 @@ pub async fn remove_member(
         }
     }
 
-    // Transactional cleanup of team memberships, team leadership, item assignees, and org sessions.
+    // Transactional cleanup of team memberships, explicit board_members access, team leadership,
+    // item assignees, and org sessions.
+    sqlx::query("DELETE FROM board_members WHERE organization_id = $1 AND user_id = $2")
+        .bind(auth.organization_id)
+        .bind(target_user_id)
+        .execute(&mut *tx)
+        .await?;
+
     sqlx::query("DELETE FROM team_members WHERE organization_id = $1 AND user_id = $2")
         .bind(auth.organization_id)
         .bind(target_user_id)

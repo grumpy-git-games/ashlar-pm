@@ -1,8 +1,16 @@
 use chrono::{DateTime, NaiveDate, Utc};
-use serde::Serialize;
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 use sqlx::FromRow;
 use uuid::Uuid;
+
+pub fn deserialize_double_option<'de, T, D>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+    T: Deserialize<'de>,
+    D: Deserializer<'de>,
+{
+    Deserialize::deserialize(deserializer).map(Some)
+}
 
 #[derive(Debug, Clone, Serialize, FromRow)]
 pub struct UserSummary {
@@ -21,13 +29,61 @@ pub struct OrganizationSummary {
 }
 
 #[derive(Debug, Clone, Serialize, FromRow)]
+pub struct BoardCategory {
+    pub id: Uuid,
+    pub organization_id: Uuid,
+    pub name: String,
+    pub color: String,
+    pub position: i32,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, FromRow)]
+pub struct OrganizationItemType {
+    pub id: Uuid,
+    pub organization_id: Uuid,
+    pub slug: String,
+    pub label: String,
+    pub color: String,
+    pub icon: String,
+    pub show_bug_fields: bool,
+    pub show_story_points: bool,
+    pub show_deal_fields: bool,
+    pub show_due_date: bool,
+    pub contact_field_label: Option<String>,
+    pub is_system: bool,
+    pub position: i32,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, FromRow)]
+pub struct BoardCustomField {
+    pub id: Uuid,
+    pub organization_id: Uuid,
+    pub board_id: Uuid,
+    pub field_key: String,
+    pub label: String,
+    pub field_type: String,
+    pub options: Vec<String>,
+    pub required: bool,
+    pub show_on_card: bool,
+    pub position: i32,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, FromRow)]
 pub struct Board {
     pub id: Uuid,
     pub organization_id: Uuid,
     pub name: String,
     pub description: Option<String>,
     pub gamification_enabled: bool,
+    pub category_id: Option<Uuid>,
+    pub visibility: String,
+    pub default_item_type: Option<String>,
     pub allowed_team_ids: Vec<Uuid>,
+    pub allowed_user_ids: Vec<Uuid>,
+    pub allowed_item_types: Vec<String>,
     pub created_at: DateTime<Utc>,
 }
 
@@ -48,6 +104,7 @@ pub struct Item {
     pub board_id: Uuid,
     pub column_id: Uuid,
     pub sprint_id: Option<Uuid>,
+    pub parent_item_id: Option<Uuid>,
     pub assignee_user_id: Option<Uuid>,
     pub assignee_team_id: Option<Uuid>,
     pub item_type: String,
@@ -59,6 +116,8 @@ pub struct Item {
     pub story_points: Option<i32>,
     pub deal_value_cents: Option<i64>,
     pub deal_contact: Option<String>,
+    pub due_date: Option<NaiveDate>,
+    pub custom_fields: Value,
     pub position: i32,
     pub feedback_count: i32,
     pub created_by: Option<Uuid>,
@@ -66,6 +125,10 @@ pub struct Item {
     pub archived_at: Option<DateTime<Utc>>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+    #[sqlx(default)]
+    pub subtask_total: i64,
+    #[sqlx(default)]
+    pub subtask_done: i64,
 }
 
 #[derive(Debug, Clone, Serialize, FromRow)]
@@ -150,6 +213,8 @@ pub struct Team {
     pub organization_id: Uuid,
     pub name: String,
     pub description: Option<String>,
+    pub team_type: String,
+    pub parent_team_id: Option<Uuid>,
     pub leader_user_id: Option<Uuid>,
     pub created_at: DateTime<Utc>,
 }

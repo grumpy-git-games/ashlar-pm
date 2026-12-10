@@ -7,7 +7,7 @@ use serde::Deserialize;
 use uuid::Uuid;
 
 use crate::{
-    auth::AuthUser,
+    auth::{ensure_board_access, AuthUser},
     error::{AppError, AppResult},
     models::Column,
     routes::sprints::recalculate_active_sprint_snapshot,
@@ -46,17 +46,7 @@ pub async fn create_column(
 
     let mut tx = state.db.begin().await?;
 
-    let board_exists: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM boards WHERE id = $1 AND organization_id = $2)",
-    )
-    .bind(board_id)
-    .bind(auth.organization_id)
-    .fetch_one(&mut *tx)
-    .await?;
-
-    if !board_exists {
-        return Err(AppError::NotFound("board not found".to_string()));
-    }
+    ensure_board_access(&mut *tx, &auth, board_id).await?;
 
     let next_pos: i32 = sqlx::query_scalar(
         r#"
@@ -114,6 +104,10 @@ pub async fn update_column(
     .fetch_optional(&mut *tx)
     .await?
     .ok_or_else(|| AppError::NotFound("column not found".to_string()))?;
+
+    ensure_board_access(&mut *tx, &auth, existing.board_id)
+        .await
+        .map_err(|_| AppError::NotFound("column not found".to_string()))?;
 
     let next_name = match payload.name {
         Some(n) => {
@@ -224,6 +218,10 @@ pub async fn move_column(
     .await?
     .ok_or_else(|| AppError::NotFound("column not found".to_string()))?;
 
+    ensure_board_access(&mut *tx, &auth, col.board_id)
+        .await
+        .map_err(|_| AppError::NotFound("column not found".to_string()))?;
+
     let mut ids: Vec<Uuid> = sqlx::query_scalar(
         r#"
         SELECT id
@@ -290,6 +288,10 @@ pub async fn delete_column(
     .fetch_optional(&mut *tx)
     .await?
     .ok_or_else(|| AppError::NotFound("column not found".to_string()))?;
+
+    ensure_board_access(&mut *tx, &auth, col.board_id)
+        .await
+        .map_err(|_| AppError::NotFound("column not found".to_string()))?;
 
     let item_count: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM items WHERE column_id = $1 AND organization_id = $2",

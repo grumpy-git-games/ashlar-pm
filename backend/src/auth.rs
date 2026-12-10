@@ -39,6 +39,10 @@ pub struct AuthUser {
 }
 
 impl AuthUser {
+    pub fn is_org_owner(&self) -> bool {
+        self.role == "owner"
+    }
+
     pub fn is_org_admin(&self) -> bool {
         matches!(self.role.as_str(), "owner" | "admin")
     }
@@ -54,11 +58,13 @@ impl AuthUser {
     }
 }
 
-/// Deterministic board-level access check:
+/// Deterministic board-level access check (HR-safe confidential privacy):
 /// - Must belong to `auth.organization_id`.
-/// - Org `owner`/`admin` always have access to every board in their org.
-/// - Org `member` has access if the board has zero `board_teams` rows (org-wide) OR
-///   if the user belongs to at least one of the board's `board_teams`.
+/// - Org `owner` retains break-glass/recovery visibility to every board in their org.
+/// - Any other user (both `admin` and `member`) has access if:
+///   - `boards.visibility = 'org'`, OR
+///   - they belong to at least one team in `board_teams(board_id)`, OR
+///   - they are explicitly listed in `board_members(board_id)`.
 pub async fn ensure_board_access<'e, E>(
     executor: E,
     auth: &AuthUser,
@@ -67,7 +73,7 @@ pub async fn ensure_board_access<'e, E>(
 where
     E: sqlx::Executor<'e, Database = sqlx::Postgres>,
 {
-    let allowed: bool = if auth.is_org_admin() {
+    let allowed: bool = if auth.is_org_owner() {
         sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM boards WHERE id = $1 AND organization_id = $2)",
         )
@@ -84,10 +90,7 @@ where
                 WHERE b.id = $1
                   AND b.organization_id = $2
                   AND (
-                      NOT EXISTS (
-                          SELECT 1 FROM board_teams bt
-                          WHERE bt.board_id = b.id AND bt.organization_id = b.organization_id
-                      )
+                      b.visibility = 'org'
                       OR EXISTS (
                           SELECT 1
                           FROM board_teams bt
@@ -96,6 +99,13 @@ where
                           WHERE bt.board_id = b.id
                             AND bt.organization_id = b.organization_id
                             AND tm.user_id = $3
+                      )
+                      OR EXISTS (
+                          SELECT 1
+                          FROM board_members bm
+                          WHERE bm.board_id = b.id
+                            AND bm.organization_id = b.organization_id
+                            AND bm.user_id = $3
                       )
                   )
             )
