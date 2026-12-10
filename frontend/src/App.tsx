@@ -20,6 +20,7 @@ import {
   WorkspaceSettingsModal,
   type WorkspaceTab,
 } from './components/WorkspaceSettingsModal';
+import { WorkspaceGuideModal } from './components/WorkspaceGuideModal';
 import { useTheme } from './hooks/useTheme';
 import type {
   AuthResponse,
@@ -125,6 +126,7 @@ export default function App() {
   const [workspaceSettingsOpen, setWorkspaceSettingsOpen] = useState(false);
   const [workspaceSettingsTab, setWorkspaceSettingsTab] =
     useState<WorkspaceTab>('members');
+  const [guideOpen, setGuideOpen] = useState(false);
   const [togglingGamification, setTogglingGamification] = useState(false);
   const [resettingDemo, setResettingDemo] = useState(false);
 
@@ -283,7 +285,8 @@ export default function App() {
         sprintManagerOpen ||
         boardSettingsOpen ||
         releaseNotesOpen ||
-        workspaceSettingsOpen
+        workspaceSettingsOpen ||
+        guideOpen
       ) {
         return;
       }
@@ -321,6 +324,7 @@ export default function App() {
     boardSettingsOpen,
     releaseNotesOpen,
     workspaceSettingsOpen,
+    guideOpen,
   ]);
 
   const memberNameById = useMemo(
@@ -414,6 +418,7 @@ export default function App() {
     setBoardSettingsOpen(false);
     setReleaseNotesOpen(false);
     setWorkspaceSettingsOpen(false);
+    setGuideOpen(false);
   }
 
   async function handleSwitchOrg(orgId: string) {
@@ -641,7 +646,11 @@ export default function App() {
   return (
     <div className="min-h-screen bg-[#F8F9FA] dark:bg-[#1E242B] text-slate-900 dark:text-slate-100">
       {isDemoUser && (
-        <DemoBanner resetting={resettingDemo} onReset={handleResetDemo} />
+        <DemoBanner
+          resetting={resettingDemo}
+          onReset={handleResetDemo}
+          onOpenGuide={() => setGuideOpen(true)}
+        />
       )}
 
       <TopBar
@@ -663,6 +672,7 @@ export default function App() {
         }}
         onOpenTriage={() => setTriageOpen(true)}
         onOpenTeamTriage={() => setTeamTriageOpen(true)}
+        onOpenGuide={() => setGuideOpen(true)}
         onOpenWorkspaceSettings={(tab = 'members') => {
           setWorkspaceSettingsTab(tab);
           setWorkspaceSettingsOpen(true);
@@ -767,6 +777,23 @@ export default function App() {
         onClose={() => setWorkspaceSettingsOpen(false)}
         onSwitchOrg={handleSwitchOrg}
         onRefreshOrgData={refreshActiveBoard}
+      />
+
+      <WorkspaceGuideModal
+        open={guideOpen}
+        auth={auth}
+        members={orgMembers}
+        teams={teams}
+        untriagedFeedbackCount={boardState?.untriaged_feedback_count ?? 0}
+        teamTriageCount={totalTeamTriageCount}
+        onClose={() => setGuideOpen(false)}
+        onOpenWorkspaceSettings={(tab) => {
+          setWorkspaceSettingsTab(tab);
+          setWorkspaceSettingsOpen(true);
+        }}
+        onOpenTeamTriage={() => setTeamTriageOpen(true)}
+        onOpenFeedbackTriage={() => setTriageOpen(true)}
+        onOpenReleaseNotes={() => setReleaseNotesOpen(true)}
       />
 
       {activeBoardId && boardState && (

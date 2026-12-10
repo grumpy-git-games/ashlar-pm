@@ -2,7 +2,7 @@ use ashlar_pm::{
     build_router,
     config::AppConfig,
     connect_db, create_app,
-    demo::{DEMO_ORG_NAME, DEMO_ORG_SLUG, DEMO_USER_EMAIL, DEMO_USER_PASSWORD},
+    demo::{DEMO_ORG_NAME, DEMO_ORG_SLUG, DEMO_TEAMMATES, DEMO_USER_EMAIL, DEMO_USER_PASSWORD},
     run_migrations, AppState,
 };
 use axum::{
@@ -48,6 +48,13 @@ async fn purge_demo_records(pool: &PgPool) {
         .execute(pool)
         .await
         .unwrap();
+    for &(email, _, _) in DEMO_TEAMMATES {
+        sqlx::query("DELETE FROM users WHERE email = $1")
+            .bind(email)
+            .execute(pool)
+            .await
+            .unwrap();
+    }
 }
 
 fn extract_cookie(headers: &axum::http::HeaderMap) -> Option<String> {
@@ -111,6 +118,19 @@ async fn demo_user_not_created_when_seed_demo_data_is_false() {
         !user_exists,
         "demo user must NOT exist when SEED_DEMO_DATA=false"
     );
+
+    for &(email, _, _) in DEMO_TEAMMATES {
+        let teammate_exists: bool =
+            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM users WHERE email = $1)")
+                .bind(email)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert!(
+            !teammate_exists,
+            "demo teammate {email} must NOT exist when SEED_DEMO_DATA=false"
+        );
+    }
 
     let org_exists: bool =
         sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM organizations WHERE slug = $1)")
@@ -228,12 +248,31 @@ async fn demo_seed_idempotent_and_isolated_from_other_organizations() {
         .count();
     assert_eq!(recorded_days, 7);
 
-    // Verify 2 sample demo teams and unassigned items in Team Triage
+    // Verify 4 demo members spanning owner, admin, and member roles
+    let (members_st, _, demo_members) = send_json(
+        &app,
+        Method::GET,
+        "/api/v1/org/members",
+        Some(&demo_cookie),
+        None,
+    )
+    .await;
+    assert_eq!(members_st, StatusCode::OK);
+    let members_arr = demo_members.as_array().unwrap();
+    assert_eq!(members_arr.len(), 4);
+    assert!(members_arr.iter().any(|m| m["role"] == "owner"));
+    assert!(members_arr.iter().any(|m| m["role"] == "admin"));
+    assert!(members_arr.iter().any(|m| m["role"] == "member"));
+
+    // Verify 2 sample demo teams with multi-member rosters and unassigned items in Team Triage
     let (teams_st, _, demo_teams) =
         send_json(&app, Method::GET, "/api/v1/teams", Some(&demo_cookie), None).await;
     assert_eq!(teams_st, StatusCode::OK);
     let teams_arr = demo_teams.as_array().unwrap();
     assert_eq!(teams_arr.len(), 2);
+    assert!(teams_arr
+        .iter()
+        .all(|t| t["members"].as_array().unwrap().len() >= 3 && t["leader_user_id"].is_string()));
     let first_team_id = teams_arr[0]["id"].as_str().unwrap();
     let (triage_st, _, team_triage) = send_json(
         &app,

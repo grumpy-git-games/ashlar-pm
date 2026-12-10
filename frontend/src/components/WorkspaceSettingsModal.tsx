@@ -397,6 +397,12 @@ export function WorkspaceSettingsModal({
               )}
 
               <div>
+                <div className="mb-3 rounded-lg border border-slate-200/90 dark:border-slate-700/80 bg-[#F8F9FA] dark:bg-[#1E242B] px-3.5 py-2.5 text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
+                  <strong className="text-slate-800 dark:text-slate-100">Role guide:</strong>{' '}
+                  <span className="font-semibold text-[#8c6b12] dark:text-[#D4AF37]">Owner</span> (full control &amp; ownership) ·{' '}
+                  <span className="font-semibold text-sky-700 dark:text-sky-300">Admin</span> (invites, teams, custom columns &amp; intake tokens) ·{' '}
+                  <span className="font-semibold text-slate-700 dark:text-slate-200">Member</span> (boards, cards, comments &amp; own-team roster if designated Team Leader).
+                </div>
                 <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-400 mb-2">
                   Members ({members.length})
                 </h3>

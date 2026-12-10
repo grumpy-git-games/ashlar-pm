@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import {
+  BookOpen,
   Building2,
   ChevronDown,
   Inbox,
@@ -34,6 +35,7 @@ interface TopBarProps {
   onOpenNewItem: () => void;
   onOpenTriage: () => void;
   onOpenTeamTriage: () => void;
+  onOpenGuide: () => void;
   onOpenWorkspaceSettings: (
     tab?: 'members' | 'invites' | 'teams' | 'notifications'
   ) => void;
@@ -60,6 +62,7 @@ export function TopBar({
   onOpenNewItem,
   onOpenTriage,
   onOpenTeamTriage,
+  onOpenGuide,
   onOpenWorkspaceSettings,
   onMarkNotificationRead,
   onMarkAllNotificationsRead,
@@ -177,6 +180,16 @@ export function TopBar({
               )}
             </button>
           )}
+
+          <button
+            type="button"
+            onClick={onOpenGuide}
+            title="Workspace Overview & Guide"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-600 bg-[#F8F9FA] dark:bg-[#1E242B] hover:border-[#C59B27]/70 px-2 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 transition-colors"
+          >
+            <BookOpen className="h-3.5 w-3.5 text-[#C59B27] dark:text-[#D4AF37]" />
+            <span className="hidden xl:inline">Guide</span>
+          </button>
 
           <NotificationsPopover
             notifications={notifications}
