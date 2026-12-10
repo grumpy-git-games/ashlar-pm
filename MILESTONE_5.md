@@ -2,7 +2,7 @@
 
 Ensure `fix/m4-hardening` is merged to `main`, then create branch `feat/milestone-5` and execute these slices sequentially. Run all verification checks in `AGENTS.md` before each commit.
 
-- [ ] **Slice 1: Milestone 5 Migrations, Immutable Comment Audit History, `@mentions` & Watchers**
+- [x] **Slice 1: Milestone 5 Migrations, Immutable Comment Audit History, `@mentions` & Watchers**
   - Add SQLx migration `0006_milestone_5.sql` creating `item_watchers`, `board_messages`, `communication_revisions` (with PostgreSQL `BEFORE UPDATE` immutability trigger), `attachments`, `item_comments` extensions (`edited_at`, `deleted_at`, `deleted_by`), and extended notification/event `CHECK` constraints (`item.mentioned`, `board.message_posted`).
   - Upgrade `item_comments` to log immutable `created`/`edited`/`deleted` revisions transactionally, add `PATCH /api/v1/comments/:id` (edit own comment), convert `DELETE /api/v1/comments/:id` to soft-delete (redacted tombstones in normal listings), and preserve comment delete revisions on `DELETE /api/v1/items/:id`.
   - Implement `item_watchers` (`GET/POST/DELETE`), board-access-validated `@mentions` (`mentioned_user_ids`, `mentioned_team_ids`) with deduplicated calm notifications, and `GET /api/v1/boards/:id/communication-audit` gated by `ensure_board_access` + `ensure_board_manage_access`.

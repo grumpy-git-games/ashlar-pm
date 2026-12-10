@@ -4,13 +4,15 @@ use serde_json::{json, Value};
 use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
-use crate::{error::AppResult, events::emit_org_event_tx};
+use crate::{communication::ensure_item_watcher_tx, error::AppResult, events::emit_org_event_tx};
 
 pub const VALID_NOTIFICATION_EVENT_TYPES: &[&str] = &[
     "team.task_unassigned",
     "item.assigned",
     "team.leader_assigned",
     "item.comment_added",
+    "item.mentioned",
+    "board.message_posted",
 ];
 
 #[derive(Debug, Clone)]
@@ -251,10 +253,11 @@ pub async fn handle_assignment_transition_tx(
         }
     }
 
-    // 3. If an individual assignee was newly set or changed, emit `item.assigned` and notify them
-    // when assigned by another user.
+    // 3. If an individual assignee was newly set or changed, auto-subscribe them as a watcher,
+    // emit `item.assigned`, and notify them when assigned by another user.
     if let Some(assignee_id) = tr.next_user_id {
         if tr.prev_user_id != Some(assignee_id) {
+            ensure_item_watcher_tx(tx, tr.organization_id, tr.item_id, assignee_id).await?;
             let team_name: Option<String> = match tr.next_team_id {
                 Some(team_id) => {
                     sqlx::query_scalar(

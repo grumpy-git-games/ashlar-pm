@@ -1,4 +1,5 @@
 pub mod auth;
+pub mod communication;
 pub mod config;
 pub mod demo;
 pub mod error;
@@ -176,6 +177,10 @@ pub fn build_router_with_static(state: AppState, static_dir: Option<&Path>) -> R
             get(routes::boards::get_release_notes),
         )
         .route(
+            "/boards/{id}/communication-audit",
+            get(routes::comments::get_board_communication_audit),
+        )
+        .route(
             "/boards/{id}/custom-fields",
             get(routes::custom_fields::list_board_custom_fields)
                 .post(routes::custom_fields::create_board_custom_field),
@@ -208,10 +213,21 @@ pub fn build_router_with_static(state: AppState, static_dir: Option<&Path>) -> R
             get(routes::items::list_item_subtasks),
         )
         .route(
+            "/items/{id}/watchers",
+            get(routes::comments::list_item_watchers),
+        )
+        .route(
+            "/items/{id}/watch",
+            post(routes::comments::watch_item).delete(routes::comments::unwatch_item),
+        )
+        .route(
             "/items/{id}/comments",
             get(routes::comments::list_item_comments).post(routes::comments::create_item_comment),
         )
-        .route("/comments/{id}", delete(routes::comments::delete_comment))
+        .route(
+            "/comments/{id}",
+            patch(routes::comments::update_comment).delete(routes::comments::delete_comment),
+        )
         .route(
             "/boards/{id}/feedback",
             get(routes::feedback::list_feedback).post(routes::feedback::create_feedback),
