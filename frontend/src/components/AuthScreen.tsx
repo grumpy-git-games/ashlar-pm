@@ -1,34 +1,71 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { api, ApiError } from '../api';
 import type { AuthResponse } from '../types';
 
 interface AuthScreenProps {
+  inviteToken?: string | null;
   onAuthenticated: (auth: AuthResponse) => void;
+  onClearInvite?: () => void;
 }
 
-export function AuthScreen({ onAuthenticated }: AuthScreenProps) {
-  const [mode, setMode] = useState<'login' | 'register'>('login');
+export function AuthScreen({
+  inviteToken,
+  onAuthenticated,
+  onClearInvite,
+}: AuthScreenProps) {
+  const [mode, setMode] = useState<'login' | 'register' | 'accept-invite'>(
+    inviteToken ? 'accept-invite' : 'login'
+  );
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [displayName, setDisplayName] = useState('');
   const [organizationName, setOrganizationName] = useState('');
+  const [tokenInput, setTokenInput] = useState(inviteToken ?? '');
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+
+  useEffect(() => {
+    if (inviteToken) {
+      setTokenInput(inviteToken);
+      setMode('accept-invite');
+    }
+  }, [inviteToken]);
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     setError(null);
     setSubmitting(true);
     try {
-      const auth =
-        mode === 'register'
-          ? await api.register({
-              email,
-              password,
-              display_name: displayName,
-              organization_name: organizationName || undefined,
-            })
-          : await api.login({ email, password });
+      let auth: AuthResponse;
+      if (mode === 'accept-invite') {
+        auth = await api.acceptInvite({
+          token: tokenInput.trim(),
+          display_name: displayName.trim(),
+          password,
+        });
+        onClearInvite?.();
+      } else if (mode === 'register') {
+        auth = await api.register({
+          email,
+          password,
+          display_name: displayName,
+          organization_name: organizationName || undefined,
+        });
+      } else {
+        auth = await api.login({ email, password });
+        if (inviteToken) {
+          try {
+            auth = await api.acceptInvite({ token: inviteToken });
+            onClearInvite?.();
+          } catch (invErr) {
+            setError(
+              invErr instanceof ApiError
+                ? invErr.message
+                : 'Signed in, but could not accept invite'
+            );
+          }
+        }
+      }
       onAuthenticated(auth);
     } catch (err) {
       if (err instanceof ApiError) {
@@ -51,19 +88,39 @@ export function AuthScreen({ onAuthenticated }: AuthScreenProps) {
           </h1>
         </div>
         <p className="text-sm text-slate-600 dark:text-slate-300 mb-6">
-          {mode === 'login'
-            ? 'Sign in to your workspace.'
-            : 'Create your account and initial project workspace.'}
+          {mode === 'accept-invite'
+            ? 'Accept your organization invitation to join the workspace.'
+            : mode === 'login'
+              ? 'Sign in to your workspace.'
+              : 'Create your account and initial project workspace.'}
         </p>
 
-        <div className="grid grid-cols-2 gap-1 rounded-lg bg-slate-100 dark:bg-[#1E242B] p-1 mb-6">
+        <div
+          className={`grid ${inviteToken ? 'grid-cols-3' : 'grid-cols-2'} gap-1 rounded-lg bg-slate-100 dark:bg-[#1E242B] p-1 mb-6`}
+        >
+          {inviteToken && (
+            <button
+              type="button"
+              onClick={() => {
+                setMode('accept-invite');
+                setError(null);
+              }}
+              className={`rounded-md py-1.5 text-xs font-medium transition-colors ${
+                mode === 'accept-invite'
+                  ? 'bg-white dark:bg-[#2A323D] text-slate-900 dark:text-slate-100 shadow-sm'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+              }`}
+            >
+              Accept invite
+            </button>
+          )}
           <button
             type="button"
             onClick={() => {
               setMode('login');
               setError(null);
             }}
-            className={`rounded-md py-1.5 text-sm font-medium transition-colors ${
+            className={`rounded-md py-1.5 text-xs font-medium transition-colors ${
               mode === 'login'
                 ? 'bg-white dark:bg-[#2A323D] text-slate-900 dark:text-slate-100 shadow-sm'
                 : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
@@ -77,7 +134,7 @@ export function AuthScreen({ onAuthenticated }: AuthScreenProps) {
               setMode('register');
               setError(null);
             }}
-            className={`rounded-md py-1.5 text-sm font-medium transition-colors ${
+            className={`rounded-md py-1.5 text-xs font-medium transition-colors ${
               mode === 'register'
                 ? 'bg-white dark:bg-[#2A323D] text-slate-900 dark:text-slate-100 shadow-sm'
                 : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
@@ -88,6 +145,36 @@ export function AuthScreen({ onAuthenticated }: AuthScreenProps) {
         </div>
 
         <form onSubmit={handleSubmit} className="space-y-4">
+          {mode === 'accept-invite' && (
+            <>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                  Invite Token
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={tokenInput}
+                  onChange={(e) => setTokenInput(e.target.value)}
+                  className="w-full rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-[#1E242B] px-3 py-2 font-mono text-xs text-slate-900 dark:text-slate-100 focus:border-[#C59B27] focus:outline-none focus:ring-1 focus:ring-[#C59B27]"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                  Display name
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={displayName}
+                  onChange={(e) => setDisplayName(e.target.value)}
+                  placeholder="Sam Rivera"
+                  className="w-full rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-[#1E242B] px-3 py-2 text-sm text-slate-900 dark:text-slate-100 focus:border-[#C59B27] focus:outline-none focus:ring-1 focus:ring-[#C59B27]"
+                />
+              </div>
+            </>
+          )}
+
           {mode === 'register' && (
             <>
               <div>
@@ -118,20 +205,22 @@ export function AuthScreen({ onAuthenticated }: AuthScreenProps) {
             </>
           )}
 
-          <div>
-            <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-              Email
-            </label>
-            <input
-              type="email"
-              required
-              autoComplete="email"
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-              placeholder="you@studio.dev"
-              className="w-full rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-[#1E242B] px-3 py-2 text-sm text-slate-900 dark:text-slate-100 focus:border-[#C59B27] focus:outline-none focus:ring-1 focus:ring-[#C59B27]"
-            />
-          </div>
+          {mode !== 'accept-invite' && (
+            <div>
+              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                Email
+              </label>
+              <input
+                type="email"
+                required
+                autoComplete="email"
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                placeholder="you@studio.dev"
+                className="w-full rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-[#1E242B] px-3 py-2 text-sm text-slate-900 dark:text-slate-100 focus:border-[#C59B27] focus:outline-none focus:ring-1 focus:ring-[#C59B27]"
+              />
+            </div>
+          )}
 
           <div>
             <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
@@ -141,7 +230,9 @@ export function AuthScreen({ onAuthenticated }: AuthScreenProps) {
               type="password"
               required
               minLength={8}
-              autoComplete={mode === 'register' ? 'new-password' : 'current-password'}
+              autoComplete={
+                mode === 'login' ? 'current-password' : 'new-password'
+              }
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               placeholder="Minimum 8 characters"
@@ -162,9 +253,11 @@ export function AuthScreen({ onAuthenticated }: AuthScreenProps) {
           >
             {submitting
               ? 'Please wait…'
-              : mode === 'login'
-                ? 'Sign in'
-                : 'Create workspace'}
+              : mode === 'accept-invite'
+                ? 'Join workspace'
+                : mode === 'login'
+                  ? 'Sign in'
+                  : 'Create workspace'}
           </button>
         </form>
       </div>

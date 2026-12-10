@@ -1,5 +1,5 @@
 import { useMemo } from 'react';
-import { Activity, Calendar, Settings, TrendingDown } from 'lucide-react';
+import { Activity, Calendar, FileText, Settings, TrendingDown } from 'lucide-react';
 import type { BoardStateResponse, BurndownResponse, Sprint } from '../types';
 import { BurndownChart } from './BurndownChart';
 
@@ -13,6 +13,7 @@ interface BoardHeaderProps {
   onSelectSprint: (sprintId: string) => void;
   onToggleBurndown: () => void;
   onOpenSprintManager: () => void;
+  onOpenReleaseNotes: () => void;
   onOpenSettings: () => void;
   onToggleGamification: (enabled: boolean) => Promise<void>;
 }
@@ -27,6 +28,7 @@ export function BoardHeader({
   onSelectSprint,
   onToggleBurndown,
   onOpenSprintManager,
+  onOpenReleaseNotes,
   onOpenSettings,
   onToggleGamification,
 }: BoardHeaderProps) {
@@ -132,8 +134,18 @@ export function BoardHeader({
 
             <button
               type="button"
+              onClick={onOpenReleaseNotes}
+              title="Export Markdown Release Notes"
+              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-600 bg-[#F8F9FA] dark:bg-[#1E242B] hover:border-[#C59B27]/70 px-2.5 py-1 text-xs font-medium text-slate-700 dark:text-slate-200 transition-colors"
+            >
+              <FileText className="h-3.5 w-3.5 text-slate-500 dark:text-slate-400" />
+              <span className="hidden md:inline">Release Notes</span>
+            </button>
+
+            <button
+              type="button"
               onClick={onOpenSettings}
-              title="Board settings & Intake Tokens"
+              title="Board settings, Custom Columns & Intake Tokens"
               className="inline-flex items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-600 bg-[#F8F9FA] dark:bg-[#1E242B] hover:border-[#C59B27]/70 px-2.5 py-1 text-xs font-medium text-slate-700 dark:text-slate-200 transition-colors"
             >
               <Settings className="h-3.5 w-3.5 text-slate-500 dark:text-slate-400" />

@@ -17,6 +17,8 @@ import { KanbanColumn } from './KanbanColumn';
 
 interface BoardViewProps {
   boardState: BoardStateResponse;
+  memberNameById: Map<string, string>;
+  teamNameById: Map<string, string>;
   onMoveItem: (
     itemId: string,
     targetColumnId: string,
@@ -28,6 +30,8 @@ interface BoardViewProps {
 
 export function BoardView({
   boardState,
+  memberNameById,
+  teamNameById,
   onMoveItem,
   onAddCard,
   onEditCard,
@@ -125,6 +129,8 @@ export function BoardView({
               key={column.id}
               column={column}
               items={itemsByColumn.get(column.id) ?? []}
+              memberNameById={memberNameById}
+              teamNameById={teamNameById}
               onAddCard={onAddCard}
               onEditCard={onEditCard}
             />
@@ -133,7 +139,22 @@ export function BoardView({
       </div>
 
       <DragOverlay>
-        {activeItem ? <KanbanCard item={activeItem} isOverlay /> : null}
+        {activeItem ? (
+          <KanbanCard
+            item={activeItem}
+            assigneeName={
+              activeItem.assignee_user_id
+                ? memberNameById.get(activeItem.assignee_user_id)
+                : undefined
+            }
+            teamName={
+              activeItem.assignee_team_id
+                ? teamNameById.get(activeItem.assignee_team_id)
+                : undefined
+            }
+            isOverlay
+          />
+        ) : null}
       </DragOverlay>
     </DndContext>
   );

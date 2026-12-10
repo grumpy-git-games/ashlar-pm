@@ -10,6 +10,8 @@ import { KanbanCard } from './KanbanCard';
 interface KanbanColumnProps {
   column: Column;
   items: Item[];
+  memberNameById: Map<string, string>;
+  teamNameById: Map<string, string>;
   onAddCard: (columnId: string) => void;
   onEditCard: (item: Item) => void;
 }
@@ -17,6 +19,8 @@ interface KanbanColumnProps {
 export function KanbanColumn({
   column,
   items,
+  memberNameById,
+  teamNameById,
   onAddCard,
   onEditCard,
 }: KanbanColumnProps) {
@@ -65,7 +69,21 @@ export function KanbanColumn({
           strategy={verticalListSortingStrategy}
         >
           {items.map((item) => (
-            <KanbanCard key={item.id} item={item} onClick={onEditCard} />
+            <KanbanCard
+              key={item.id}
+              item={item}
+              assigneeName={
+                item.assignee_user_id
+                  ? memberNameById.get(item.assignee_user_id)
+                  : undefined
+              }
+              teamName={
+                item.assignee_team_id
+                  ? teamNameById.get(item.assignee_team_id)
+                  : undefined
+              }
+              onClick={onEditCard}
+            />
           ))}
         </SortableContext>
 

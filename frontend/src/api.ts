@@ -4,16 +4,30 @@ import type {
   BoardIntakeToken,
   BoardStateResponse,
   BurndownResponse,
+  Column,
   CreateIntakeTokenResponse,
+  CreateInviteResponse,
   DemoResetResponse,
   FeedbackEntry,
   FeedbackStatus,
   Item,
+  ItemComment,
   ItemType,
+  ListNotificationsResponse,
+  NotificationEventType,
+  NotificationPreference,
+  NotificationRecord,
+  OrganizationInvite,
+  OrganizationMembership,
+  OrgMember,
+  OrgRole,
   Priority,
+  ReleaseNotesResponse,
   Severity,
   Sprint,
   SprintStatus,
+  TeamTriageItem,
+  TeamWithMembers,
 } from './types';
 
 export class ApiError extends Error {
@@ -88,6 +102,134 @@ export const api = {
   logout(): Promise<void> {
     return request<void>('/api/v1/auth/logout', { method: 'POST' });
   },
+  switchOrg(organizationId: string): Promise<AuthResponse> {
+    return request<AuthResponse>('/api/v1/auth/switch-org', {
+      method: 'POST',
+      body: JSON.stringify({ organization_id: organizationId }),
+    });
+  },
+  acceptInvite(payload: {
+    token: string;
+    password?: string;
+    display_name?: string;
+  }): Promise<AuthResponse> {
+    return request<AuthResponse>('/api/v1/auth/accept-invite', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  listOrgs(): Promise<OrganizationMembership[]> {
+    return request<OrganizationMembership[]>('/api/v1/orgs');
+  },
+  listOrgMembers(): Promise<OrgMember[]> {
+    return request<OrgMember[]>('/api/v1/org/members');
+  },
+  updateOrgMemberRole(userId: string, role: OrgRole): Promise<OrgMember> {
+    return request<OrgMember>(`/api/v1/org/members/${userId}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ role }),
+    });
+  },
+  removeOrgMember(userId: string): Promise<void> {
+    return request<void>(`/api/v1/org/members/${userId}`, {
+      method: 'DELETE',
+    });
+  },
+  listOrgInvites(): Promise<OrganizationInvite[]> {
+    return request<OrganizationInvite[]>('/api/v1/org/invites');
+  },
+  createOrgInvite(payload: {
+    email: string;
+    role: 'admin' | 'member';
+    expires_in_days?: number;
+  }): Promise<CreateInviteResponse> {
+    return request<CreateInviteResponse>('/api/v1/org/invites', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+  revokeOrgInvite(inviteId: string): Promise<void> {
+    return request<void>(`/api/v1/org/invites/${inviteId}`, {
+      method: 'DELETE',
+    });
+  },
+
+  listTeams(): Promise<TeamWithMembers[]> {
+    return request<TeamWithMembers[]>('/api/v1/teams');
+  },
+  createTeam(payload: {
+    name: string;
+    description?: string;
+    leader_user_id?: string | null;
+  }): Promise<TeamWithMembers> {
+    return request<TeamWithMembers>('/api/v1/teams', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+  updateTeam(
+    teamId: string,
+    payload: {
+      name?: string;
+      description?: string | null;
+      leader_user_id?: string | null;
+    }
+  ): Promise<TeamWithMembers> {
+    return request<TeamWithMembers>(`/api/v1/teams/${teamId}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    });
+  },
+  deleteTeam(teamId: string): Promise<void> {
+    return request<void>(`/api/v1/teams/${teamId}`, {
+      method: 'DELETE',
+    });
+  },
+  addTeamMember(teamId: string, userId: string): Promise<TeamWithMembers> {
+    return request<TeamWithMembers>(`/api/v1/teams/${teamId}/members`, {
+      method: 'POST',
+      body: JSON.stringify({ user_id: userId }),
+    });
+  },
+  removeTeamMember(teamId: string, userId: string): Promise<void> {
+    return request<void>(`/api/v1/teams/${teamId}/members/${userId}`, {
+      method: 'DELETE',
+    });
+  },
+  listTeamTriage(teamId: string): Promise<TeamTriageItem[]> {
+    return request<TeamTriageItem[]>(`/api/v1/teams/${teamId}/triage`);
+  },
+
+  listNotifications(unreadOnly = false): Promise<ListNotificationsResponse> {
+    const query = unreadOnly ? '?unread_only=true' : '';
+    return request<ListNotificationsResponse>(`/api/v1/notifications${query}`);
+  },
+  markNotificationRead(notificationId: string): Promise<NotificationRecord> {
+    return request<NotificationRecord>(
+      `/api/v1/notifications/${notificationId}/read`,
+      { method: 'POST' }
+    );
+  },
+  markAllNotificationsRead(): Promise<{ updated: number }> {
+    return request<{ updated: number }>('/api/v1/notifications/read-all', {
+      method: 'POST',
+    });
+  },
+  getNotificationPreferences(): Promise<NotificationPreference[]> {
+    return request<NotificationPreference[]>('/api/v1/notifications/preferences');
+  },
+  updateNotificationPreferences(payload: {
+    event_type: NotificationEventType;
+    in_app_enabled?: boolean;
+    email_enabled?: boolean;
+    chat_enabled?: boolean;
+  }): Promise<NotificationPreference[]> {
+    return request<NotificationPreference[]>('/api/v1/notifications/preferences', {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    });
+  },
 
   listBoards(): Promise<Board[]> {
     return request<Board[]>('/api/v1/boards');
@@ -115,8 +257,54 @@ export const api = {
       body: JSON.stringify(payload),
     });
   },
-  getBoardState(boardId: string): Promise<BoardStateResponse> {
-    return request<BoardStateResponse>(`/api/v1/boards/${boardId}/state`);
+  getBoardState(
+    boardId: string,
+    includeArchived = false
+  ): Promise<BoardStateResponse> {
+    const query = includeArchived ? '?include_archived=true' : '';
+    return request<BoardStateResponse>(`/api/v1/boards/${boardId}/state${query}`);
+  },
+  getReleaseNotes(
+    boardId: string,
+    params?: { build_version?: string; sprint_id?: string }
+  ): Promise<ReleaseNotesResponse> {
+    const sp = new URLSearchParams();
+    if (params?.build_version) sp.set('build_version', params.build_version);
+    if (params?.sprint_id) sp.set('sprint_id', params.sprint_id);
+    const qs = sp.toString() ? `?${sp.toString()}` : '';
+    return request<ReleaseNotesResponse>(
+      `/api/v1/boards/${boardId}/release-notes${qs}`
+    );
+  },
+
+  createColumn(
+    boardId: string,
+    payload: { name: string; is_done_column?: boolean }
+  ): Promise<Column> {
+    return request<Column>(`/api/v1/boards/${boardId}/columns`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+  updateColumn(
+    columnId: string,
+    payload: { name?: string; is_done_column?: boolean }
+  ): Promise<Column> {
+    return request<Column>(`/api/v1/columns/${columnId}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    });
+  },
+  moveColumn(columnId: string, targetPosition: number): Promise<Column> {
+    return request<Column>(`/api/v1/columns/${columnId}/move`, {
+      method: 'POST',
+      body: JSON.stringify({ target_position: targetPosition }),
+    });
+  },
+  deleteColumn(columnId: string): Promise<void> {
+    return request<void>(`/api/v1/columns/${columnId}`, {
+      method: 'DELETE',
+    });
   },
 
   createItem(
@@ -124,6 +312,8 @@ export const api = {
     payload: {
       column_id?: string;
       sprint_id?: string | null;
+      assignee_user_id?: string | null;
+      assignee_team_id?: string | null;
       item_type: ItemType;
       title: string;
       description?: string;
@@ -144,6 +334,8 @@ export const api = {
     itemId: string,
     payload: {
       sprint_id?: string | null;
+      assignee_user_id?: string | null;
+      assignee_team_id?: string | null;
       item_type?: ItemType;
       title?: string;
       description?: string | null;
@@ -167,6 +359,32 @@ export const api = {
     return request<Item>(`/api/v1/items/${itemId}/move`, {
       method: 'POST',
       body: JSON.stringify(payload),
+    });
+  },
+  archiveItem(itemId: string): Promise<Item> {
+    return request<Item>(`/api/v1/items/${itemId}/archive`, { method: 'POST' });
+  },
+  restoreItem(itemId: string): Promise<Item> {
+    return request<Item>(`/api/v1/items/${itemId}/restore`, { method: 'POST' });
+  },
+  deleteItem(itemId: string): Promise<void> {
+    return request<void>(`/api/v1/items/${itemId}`, { method: 'DELETE' });
+  },
+  listItemFeedback(itemId: string): Promise<FeedbackEntry[]> {
+    return request<FeedbackEntry[]>(`/api/v1/items/${itemId}/feedback`);
+  },
+  listItemComments(itemId: string): Promise<ItemComment[]> {
+    return request<ItemComment[]>(`/api/v1/items/${itemId}/comments`);
+  },
+  createItemComment(itemId: string, body: string): Promise<ItemComment> {
+    return request<ItemComment>(`/api/v1/items/${itemId}/comments`, {
+      method: 'POST',
+      body: JSON.stringify({ body }),
+    });
+  },
+  deleteComment(commentId: string): Promise<void> {
+    return request<void>(`/api/v1/comments/${commentId}`, {
+      method: 'DELETE',
     });
   },
 
@@ -197,6 +415,8 @@ export const api = {
       item_type?: ItemType;
       priority?: Priority;
       severity?: Severity;
+      assignee_user_id?: string;
+      assignee_team_id?: string;
     } = {}
   ): Promise<FeedbackMutationResponse> {
     return request<FeedbackMutationResponse>(
