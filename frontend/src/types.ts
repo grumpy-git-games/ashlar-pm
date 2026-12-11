@@ -480,3 +480,62 @@ export interface ReleaseNotesResponse {
   by_type: ReleaseNotesTypeGroup[];
   markdown: string;
 }
+
+export type OutboundProvider = 'discord' | 'slack' | 'generic';
+export type OutboundDeliveryStatus =
+  | 'pending'
+  | 'delivered'
+  | 'failed'
+  | 'dead_letter';
+export type OutboundEventType =
+  | 'org.invite_created'
+  | 'team.task_unassigned'
+  | 'item.assigned'
+  | 'team.leader_assigned'
+  | 'item.comment_added'
+  | 'item.mentioned'
+  | 'board.message_posted';
+
+export interface IntegrationsStatus {
+  smtp_configured: boolean;
+  public_base_url: string;
+  allow_insecure_webhooks: boolean;
+}
+
+export interface OutboundChannel {
+  id: string;
+  organization_id: string;
+  board_id: string | null;
+  name: string;
+  provider: OutboundProvider;
+  target_url_masked: string;
+  has_signing_secret: boolean;
+  event_types: OutboundEventType[];
+  is_enabled: boolean;
+  created_by: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface OutboundChannelMutationResponse {
+  channel: OutboundChannel;
+  plaintext_signing_secret?: string;
+}
+
+export interface OutboundDelivery {
+  id: string;
+  organization_id: string;
+  board_id: string | null;
+  channel_id: string | null;
+  delivery_kind: 'webhook' | 'smtp_email';
+  event_type: string;
+  recipient_summary: string;
+  status: OutboundDeliveryStatus;
+  attempt_count: number;
+  max_attempts: number;
+  next_attempt_at: string;
+  last_http_status: number | null;
+  last_error: string | null;
+  delivered_at: string | null;
+  created_at: string;
+}

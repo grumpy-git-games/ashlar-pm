@@ -24,6 +24,7 @@ use crate::{
         OrganizationSummary, UserSummary,
     },
     notifications::{handle_assignment_transition_tx, AssignmentTransition},
+    outbound::{enqueue_smtp_email_tx, EmailMessage},
     routes::auth::AuthResponse,
     AppState,
 };
@@ -416,6 +417,7 @@ pub async fn remove_member(
                         prev_user_id: Some(target_user_id),
                         next_team_id: Some(team_id),
                         next_user_id: None,
+                        outbound_public_base_url: Some(&state.public_base_url),
                     },
                 )
                 .await?;
@@ -567,12 +569,43 @@ pub async fn create_invite(
         None,
         None,
         event_payload,
+        Some(&state.public_base_url),
     )
     .await?;
 
+    let invite_path = format!("/?invite={plaintext_token}");
+
+    if state.smtp_config.is_some() || state.email_transport.is_some() {
+        let base = state.public_base_url.trim_end_matches('/');
+        let invite_url = format!("{base}{invite_path}");
+        let email_msg = EmailMessage {
+            to: invite.email.clone(),
+            subject: format!(
+                "You're invited to join {} on Ashlar",
+                auth.organization_name
+            ),
+            text_body: format!(
+                "{} invited you to join {} as a {}.\n\nAccept your invitation:\n{}\n\nThis link expires on {}.\n",
+                auth.display_name,
+                auth.organization_name,
+                invite.role,
+                invite_url,
+                invite.expires_at.format("%Y-%m-%d %H:%M UTC"),
+            ),
+        };
+        enqueue_smtp_email_tx(
+            &mut tx,
+            &state.session_secret,
+            auth.organization_id,
+            None,
+            "org.invite_created",
+            &email_msg,
+        )
+        .await?;
+    }
+
     tx.commit().await?;
 
-    let invite_path = format!("/?invite={plaintext_token}");
     state.invite_delivery.deliver(&InviteDeliveryPayload {
         invite_id: invite.id,
         organization_id: auth.organization_id,

@@ -7,6 +7,7 @@ import {
   Crown,
   FolderKanban,
   Link2,
+  Mail,
   Plus,
   Shield,
   Tag,
@@ -14,6 +15,7 @@ import {
   UserMinus,
   UserPlus,
   Users,
+  Webhook,
   X,
 } from 'lucide-react';
 import { api, ApiError } from '../api';
@@ -21,6 +23,7 @@ import type {
   AccentColor,
   AuthResponse,
   BoardCategory,
+  IntegrationsStatus,
   ItemTypeIconName,
   NotificationEventType,
   NotificationPreference,
@@ -31,6 +34,7 @@ import type {
   OrgRole,
   TeamWithMembers,
 } from '../types';
+import { OutboundWebhooksPanel } from './OutboundWebhooksPanel';
 import {
   ACCENT_COLORS,
   getAccentBadgeClass,
@@ -45,6 +49,7 @@ export type WorkspaceTab =
   | 'teams'
   | 'categories'
   | 'item_types'
+  | 'integrations'
   | 'notifications';
 
 interface WorkspaceSettingsModalProps {
@@ -152,6 +157,8 @@ export function WorkspaceSettingsModal({
 
   // Notification preferences state
   const [prefs, setPrefs] = useState<NotificationPreference[]>([]);
+  const [integrationsStatus, setIntegrationsStatus] =
+    useState<IntegrationsStatus | null>(null);
 
   const isOrgAdmin = auth.role === 'owner' || auth.role === 'admin';
 
@@ -209,14 +216,26 @@ export function WorkspaceSettingsModal({
     }
   }, []);
 
+  const loadIntegrationsStatus = useCallback(async () => {
+    try {
+      const status = await api.getIntegrationsStatus();
+      setIntegrationsStatus(status);
+    } catch {
+      setIntegrationsStatus(null);
+    }
+  }, []);
+
   useEffect(() => {
     if (!open) return;
     if (tab === 'invites') {
       void loadInvites();
     } else if (tab === 'notifications') {
       void loadPrefs();
+      void loadIntegrationsStatus();
+    } else if (tab === 'integrations') {
+      void loadIntegrationsStatus();
     }
-  }, [open, tab, loadInvites, loadPrefs]);
+  }, [open, tab, loadInvites, loadPrefs, loadIntegrationsStatus]);
 
   if (!open) return null;
 
@@ -564,6 +583,9 @@ export function WorkspaceSettingsModal({
     { id: 'teams', label: 'Teams', icon: Users },
     { id: 'categories', label: 'Categories', icon: FolderKanban },
     { id: 'item_types', label: 'Card Types', icon: Tag },
+    ...(isOrgAdmin
+      ? [{ id: 'integrations' as WorkspaceTab, label: 'Integrations', icon: Webhook }]
+      : []),
     { id: 'notifications', label: 'Notifications', icon: Bell },
   ];
 
@@ -1526,12 +1548,51 @@ export function WorkspaceSettingsModal({
             </div>
           )}
 
-          {/* TAB 6: Notification Channel Preferences */}
+          {/* TAB 6: Outbound Integrations (Discord / Slack / Generic Webhooks & SMTP Status) */}
+          {tab === 'integrations' && isOrgAdmin && (
+            <div className="space-y-4">
+              <div
+                className={`flex items-start gap-2.5 rounded-lg border px-3.5 py-2.5 text-xs ${
+                  integrationsStatus?.smtp_configured
+                    ? 'border-emerald-300 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/30 text-emerald-900 dark:text-emerald-200'
+                    : 'border-slate-200 dark:border-slate-700 bg-[#F8F9FA] dark:bg-[#1E242B] text-slate-600 dark:text-slate-300'
+                }`}
+              >
+                <Mail className="h-4 w-4 shrink-0 mt-0.5 text-[#C59B27] dark:text-[#D4AF37]" />
+                <div className="space-y-0.5">
+                  <p className="font-semibold text-slate-900 dark:text-slate-100">
+                    SMTP Email Delivery:{' '}
+                    {integrationsStatus?.smtp_configured
+                      ? 'Configured & Active'
+                      : 'Not Configured on Server'}
+                  </p>
+                  <p className="text-[11px] opacity-90">
+                    {integrationsStatus?.smtp_configured
+                      ? `Organization invites and opted-in user email notifications are queued via the PostgreSQL outbox (links use ${integrationsStatus.public_base_url}).`
+                      : 'Set SMTP_HOST and SMTP_FROM in your server .env / Docker Compose environment to enable optional outbound invite and notification emails.'}
+                  </p>
+                </div>
+              </div>
+
+              <OutboundWebhooksPanel scope="org" />
+            </div>
+          )}
+
+          {/* TAB 7: Notification Channel Preferences */}
           {tab === 'notifications' && (
             <div className="space-y-3">
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                Configure calm in-app alerts now and opt-in channel flags for upcoming Email &amp; Discord/Slack bridges.
+                Configure calm in-app alerts and optional email delivery per event type.
               </p>
+
+              {integrationsStatus && !integrationsStatus.smtp_configured && (
+                <div className="flex items-start gap-2 rounded-lg border border-[#C59B27]/40 bg-[#C59B27]/10 dark:bg-[#D4AF37]/10 px-3 py-2 text-[11px] text-slate-700 dark:text-slate-200">
+                  <Mail className="h-3.5 w-3.5 shrink-0 mt-0.5 text-[#8c6b12] dark:text-[#D4AF37]" />
+                  <span>
+                    Email toggles are saved and ready, but SMTP is not yet configured on this server (<code className="font-mono">SMTP_HOST</code> / <code className="font-mono">SMTP_FROM</code>). Emails will send automatically once an admin configures SMTP.
+                  </span>
+                </div>
+              )}
 
               <div className="divide-y divide-slate-200 dark:divide-slate-700 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#F8F9FA] dark:bg-[#1E242B]">
                 {prefs.map((p) => {

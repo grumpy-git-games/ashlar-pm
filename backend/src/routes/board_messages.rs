@@ -372,6 +372,7 @@ pub async fn create_board_message(
         None,
         None,
         event_payload.clone(),
+        Some(&state.public_base_url),
     )
     .await?;
 
@@ -428,6 +429,7 @@ pub async fn create_board_message(
                 "mentioned_user_ids": actual_mentioned,
                 "action_path": format!("/?board={board_id}&discussion={message_id}"),
             }),
+            Some(&state.public_base_url),
         )
         .await?;
     }
@@ -1046,6 +1048,7 @@ pub async fn promote_board_message(
             prev_user_id: None,
             next_team_id: item.assignee_team_id,
             next_user_id: item.assignee_user_id,
+            outbound_public_base_url: Some(&state.public_base_url),
         },
     )
     .await?;

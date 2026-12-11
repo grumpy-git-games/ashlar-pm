@@ -342,6 +342,41 @@ pub struct BoardMessageThread {
 }
 
 #[derive(Debug, Clone, Serialize, FromRow)]
+pub struct OutboundChannel {
+    pub id: Uuid,
+    pub organization_id: Uuid,
+    pub board_id: Option<Uuid>,
+    pub name: String,
+    pub provider: String,
+    pub target_url_masked: String,
+    pub has_signing_secret: bool,
+    pub event_types: Vec<String>,
+    pub is_enabled: bool,
+    pub created_by: Option<Uuid>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, FromRow)]
+pub struct OutboundDelivery {
+    pub id: Uuid,
+    pub organization_id: Uuid,
+    pub board_id: Option<Uuid>,
+    pub channel_id: Option<Uuid>,
+    pub delivery_kind: String,
+    pub event_type: String,
+    pub recipient_summary: String,
+    pub status: String,
+    pub attempt_count: i32,
+    pub max_attempts: i32,
+    pub next_attempt_at: DateTime<Utc>,
+    pub last_http_status: Option<i32>,
+    pub last_error: Option<String>,
+    pub delivered_at: Option<DateTime<Utc>>,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, FromRow)]
 pub struct FeedbackEntry {
     pub id: Uuid,
     pub organization_id: Uuid,

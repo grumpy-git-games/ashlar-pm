@@ -455,6 +455,7 @@ pub async fn promote_feedback(
             prev_user_id: None,
             next_team_id: item.assignee_team_id,
             next_user_id: item.assignee_user_id,
+            outbound_public_base_url: Some(&state.public_base_url),
         },
     )
     .await?;

@@ -6,6 +6,8 @@ pub mod error;
 pub mod events;
 pub mod models;
 pub mod notifications;
+pub mod outbound;
+pub mod outbound_crypto;
 pub mod rate_limit;
 pub mod routes;
 pub mod storage;
@@ -29,9 +31,13 @@ use tower_http::{
 };
 
 use crate::{
-    config::{AppConfig, DEFAULT_MAX_UPLOAD_BYTES, DEFAULT_UPLOAD_DIR},
+    config::{
+        AppConfig, SmtpConfig, DEFAULT_MAX_UPLOAD_BYTES, DEFAULT_PUBLIC_BASE_URL,
+        DEFAULT_UPLOAD_DIR,
+    },
     events::{InviteDelivery, NoopInviteDelivery},
     notifications::{InAppDbSink, NotificationSink},
+    outbound::{EmailTransport, LettreEmailTransport, ReqwestWebhookTransport, WebhookTransport},
     rate_limit::IntakeRateLimiter,
     storage::{AttachmentStorage, LocalFsStorage},
 };
@@ -47,6 +53,11 @@ pub struct AppState {
     pub notification_sink: Arc<dyn NotificationSink>,
     pub attachment_storage: Arc<dyn AttachmentStorage>,
     pub max_upload_bytes: usize,
+    pub public_base_url: String,
+    pub allow_insecure_webhooks: bool,
+    pub smtp_config: Option<SmtpConfig>,
+    pub webhook_transport: Arc<dyn WebhookTransport>,
+    pub email_transport: Option<Arc<dyn EmailTransport>>,
 }
 
 impl AppState {
@@ -58,9 +69,25 @@ impl AppState {
             seed_demo_data: false,
             trust_proxy_headers: false,
             invite_delivery: Arc::new(NoopInviteDelivery),
-            notification_sink: Arc::new(InAppDbSink),
+            notification_sink: Arc::new(InAppDbSink::default()),
             attachment_storage: Arc::new(LocalFsStorage::new(DEFAULT_UPLOAD_DIR)),
             max_upload_bytes: DEFAULT_MAX_UPLOAD_BYTES,
+            public_base_url: DEFAULT_PUBLIC_BASE_URL.to_string(),
+            allow_insecure_webhooks: false,
+            smtp_config: None,
+            webhook_transport: Arc::new(ReqwestWebhookTransport::new()),
+            email_transport: None,
+        }
+    }
+
+    fn sync_notification_sink(&mut self) {
+        if self.smtp_config.is_some() || self.email_transport.is_some() {
+            self.notification_sink = Arc::new(InAppDbSink::with_smtp_outbox(
+                self.session_secret.clone(),
+                self.public_base_url.clone(),
+            ));
+        } else {
+            self.notification_sink = Arc::new(InAppDbSink::default());
         }
     }
 
@@ -86,6 +113,34 @@ impl AppState {
 
     pub fn with_max_upload_bytes(mut self, max_bytes: usize) -> Self {
         self.max_upload_bytes = max_bytes;
+        self
+    }
+
+    pub fn with_public_base_url(mut self, base_url: impl Into<String>) -> Self {
+        self.public_base_url = base_url.into().trim_end_matches('/').to_string();
+        self.sync_notification_sink();
+        self
+    }
+
+    pub fn with_allow_insecure_webhooks(mut self, allow: bool) -> Self {
+        self.allow_insecure_webhooks = allow;
+        self
+    }
+
+    pub fn with_smtp_config(mut self, smtp: Option<SmtpConfig>) -> Self {
+        self.smtp_config = smtp;
+        self.sync_notification_sink();
+        self
+    }
+
+    pub fn with_webhook_transport(mut self, transport: Arc<dyn WebhookTransport>) -> Self {
+        self.webhook_transport = transport;
+        self
+    }
+
+    pub fn with_email_transport(mut self, transport: Arc<dyn EmailTransport>) -> Self {
+        self.email_transport = Some(transport);
+        self.sync_notification_sink();
         self
     }
 }
@@ -134,6 +189,39 @@ pub fn build_router_with_static(state: AppState, static_dir: Option<&Path>) -> R
         )
         .route("/org/invites/{id}", delete(routes::orgs::revoke_invite))
         .route("/org/events", get(routes::orgs::list_org_events))
+        .route(
+            "/integrations/status",
+            get(routes::outbound::get_integrations_status),
+        )
+        .route(
+            "/outbound-channels",
+            get(routes::outbound::list_org_channels).post(routes::outbound::create_org_channel),
+        )
+        .route(
+            "/outbound-channels/{id}",
+            patch(routes::outbound::update_outbound_channel)
+                .delete(routes::outbound::delete_outbound_channel),
+        )
+        .route(
+            "/outbound-channels/{id}/test",
+            post(routes::outbound::test_outbound_channel),
+        )
+        .route(
+            "/boards/{id}/outbound-channels",
+            get(routes::outbound::list_board_channels).post(routes::outbound::create_board_channel),
+        )
+        .route(
+            "/outbound-deliveries",
+            get(routes::outbound::list_org_deliveries),
+        )
+        .route(
+            "/boards/{id}/outbound-deliveries",
+            get(routes::outbound::list_board_deliveries),
+        )
+        .route(
+            "/outbound-deliveries/{id}/retry",
+            post(routes::outbound::retry_outbound_delivery),
+        )
         .route(
             "/teams",
             get(routes::teams::list_teams).post(routes::teams::create_team),
@@ -327,6 +415,13 @@ pub fn build_router_with_static(state: AppState, static_dir: Option<&Path>) -> R
 }
 
 pub async fn create_app(config: &AppConfig) -> Result<Router, Box<dyn std::error::Error>> {
+    let (router, _state) = create_app_with_state(config).await?;
+    Ok(router)
+}
+
+pub async fn create_app_with_state(
+    config: &AppConfig,
+) -> Result<(Router, AppState), Box<dyn std::error::Error>> {
     let db = connect_db(&config.database_url).await?;
     run_migrations(&db).await?;
 
@@ -349,11 +444,24 @@ pub async fn create_app(config: &AppConfig) -> Result<Router, Box<dyn std::error
         }
     }
 
-    let state = AppState::new(db, config.session_secret.clone())
+    let mut state = AppState::new(db, config.session_secret.clone())
         .with_seed_demo_data(config.seed_demo_data)
         .with_trust_proxy_headers(config.trust_proxy_headers)
         .with_attachment_storage(Arc::new(LocalFsStorage::new(&config.upload_dir)))
-        .with_max_upload_bytes(config.max_upload_bytes);
+        .with_max_upload_bytes(config.max_upload_bytes)
+        .with_public_base_url(&config.public_base_url)
+        .with_allow_insecure_webhooks(config.allow_insecure_webhooks)
+        .with_smtp_config(config.smtp.clone());
+
+    if let Some(ref smtp_cfg) = config.smtp {
+        let mailer = LettreEmailTransport::new(smtp_cfg)?;
+        state = state.with_email_transport(Arc::new(mailer));
+        tracing::info!(
+            host = %smtp_cfg.host,
+            port = smtp_cfg.port,
+            "optional SMTP email delivery enabled"
+        );
+    }
 
     let static_path = config.static_dir.as_deref().map(Path::new);
     if let Some(path) = static_path {
@@ -364,5 +472,6 @@ pub async fn create_app(config: &AppConfig) -> Result<Router, Box<dyn std::error
         }
     }
 
-    Ok(build_router_with_static(state, static_path))
+    let router = build_router_with_static(state.clone(), static_path);
+    Ok((router, state))
 }

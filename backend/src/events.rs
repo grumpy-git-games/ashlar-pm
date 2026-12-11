@@ -3,7 +3,7 @@ use serde_json::Value;
 use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
-use crate::{error::AppResult, models::OrganizationEvent};
+use crate::{error::AppResult, models::OrganizationEvent, outbound::enqueue_webhook_deliveries_tx};
 
 pub const VALID_ORG_EVENT_TYPES: &[&str] = &[
     "org.invite_created",
@@ -48,6 +48,7 @@ impl InviteDelivery for NoopInviteDelivery {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub async fn emit_org_event_tx(
     tx: &mut Transaction<'_, Postgres>,
     organization_id: Uuid,
@@ -56,6 +57,7 @@ pub async fn emit_org_event_tx(
     item_id: Option<Uuid>,
     team_id: Option<Uuid>,
     payload: Value,
+    outbound_public_base_url: Option<&str>,
 ) -> AppResult<OrganizationEvent> {
     let event = sqlx::query_as::<_, OrganizationEvent>(
         r#"
@@ -73,9 +75,14 @@ pub async fn emit_org_event_tx(
     .bind(actor_user_id)
     .bind(item_id)
     .bind(team_id)
-    .bind(payload)
+    .bind(&payload)
     .fetch_one(&mut **tx)
     .await?;
+
+    if let Some(public_base_url) = outbound_public_base_url {
+        enqueue_webhook_deliveries_tx(tx, organization_id, event_type, &payload, public_base_url)
+            .await?;
+    }
 
     Ok(event)
 }
