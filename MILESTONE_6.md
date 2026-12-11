@@ -9,7 +9,7 @@ Ensure `main` includes the M5 hardening fixes (`6d632d8`) and branding integrati
   - Implement AES-256-GCM secret encryption/decryption (key derived from `SESSION_SECRET`), URL masking, and strict SSRF URL/IP validation (Discord/Slack official prefixes, HTTPS enforcement, private/loopback/link-local/metadata IP blocking).
   - Add unit tests covering config parsing, secret round-trip + tamper rejection, URL masking, and SSRF allow/block cases.
 
-- [ ] **Slice 2: Outbound Channels CRUD, Provider Formatters & Confidential Transactional Enqueue**
+- [x] **Slice 2: Outbound Channels CRUD, Provider Formatters & Confidential Transactional Enqueue**
   - Implement `GET /api/v1/integrations/status`, org-wide `GET/POST /api/v1/outbound-channels`, board-scoped `GET/POST /api/v1/boards/:id/outbound-channels`, `PATCH/DELETE /api/v1/outbound-channels/:id`, and `POST /api/v1/outbound-channels/:id/test`.
   - Implement Discord Embed (`#D4AF37` brass accent), Slack Block Kit, and Generic JSON + `X-Ashlar-Signature-256` (HMAC-SHA256) formatters.
   - Wire transactional webhook enqueue into `emit_org_event_tx` with strict confidential-board routing (`visibility = 'restricted'` boards NEVER enqueue to org-wide channels) and ensure demo seeding skips outbound enqueue while `reset_demo` cleans up demo org channels/deliveries.

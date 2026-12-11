@@ -626,6 +626,7 @@ pub async fn create_team(
             None,
             Some(team.id),
             event_payload.clone(),
+            Some(&state.public_base_url),
         )
         .await?;
 
@@ -797,6 +798,7 @@ pub async fn update_team(
                 None,
                 Some(updated.id),
                 event_payload.clone(),
+                Some(&state.public_base_url),
             )
             .await?;
 

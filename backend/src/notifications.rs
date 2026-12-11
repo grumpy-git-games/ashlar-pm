@@ -162,6 +162,7 @@ pub struct AssignmentTransition<'a> {
     pub prev_user_id: Option<Uuid>,
     pub next_team_id: Option<Uuid>,
     pub next_user_id: Option<Uuid>,
+    pub outbound_public_base_url: Option<&'a str>,
 }
 
 /// Applies deterministic event emission and calm notification delivery for item assignment
@@ -229,6 +230,7 @@ pub async fn handle_assignment_transition_tx(
                     Some(tr.item_id),
                     Some(team_id),
                     payload.clone(),
+                    tr.outbound_public_base_url,
                 )
                 .await?;
 
@@ -288,6 +290,7 @@ pub async fn handle_assignment_transition_tx(
                 Some(tr.item_id),
                 tr.next_team_id,
                 payload.clone(),
+                tr.outbound_public_base_url,
             )
             .await?;
 

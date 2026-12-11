@@ -242,6 +242,7 @@ pub async fn create_item_comment(
         Some(item.id),
         item.assignee_team_id,
         event_payload.clone(),
+        Some(&state.public_base_url),
     )
     .await?;
 
@@ -298,6 +299,7 @@ pub async fn create_item_comment(
                 "mentioned_user_ids": actual_mentioned,
                 "action_path": format!("/?board={}&item={}", item.board_id, item.id),
             }),
+            Some(&state.public_base_url),
         )
         .await?;
     }

@@ -118,6 +118,14 @@ pub async fn reset_demo_workspace(
 
     // Delete ONLY demo organization data; ON DELETE CASCADE clears columns, sprints,
     // sprint_daily_snapshots, items, feedback_entries, board_intake_tokens, and team_members.
+    sqlx::query("DELETE FROM outbound_deliveries WHERE organization_id = $1")
+        .bind(demo_org_id)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("DELETE FROM outbound_channels WHERE organization_id = $1")
+        .bind(demo_org_id)
+        .execute(&mut *tx)
+        .await?;
     sqlx::query("DELETE FROM boards WHERE organization_id = $1")
         .bind(demo_org_id)
         .execute(&mut *tx)
@@ -934,6 +942,7 @@ async fn seed_game_dev_board(
                     prev_user_id: None,
                     next_team_id: assignee_team_id,
                     next_user_id: None,
+                    outbound_public_base_url: None,
                 },
             )
             .await?;
@@ -1948,6 +1957,7 @@ async fn seed_hr_board(
                     prev_user_id: None,
                     next_team_id: Some(hr_team_id),
                     next_user_id: None,
+                    outbound_public_base_url: None,
                 },
             )
             .await?;

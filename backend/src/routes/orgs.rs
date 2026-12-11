@@ -416,6 +416,7 @@ pub async fn remove_member(
                         prev_user_id: Some(target_user_id),
                         next_team_id: Some(team_id),
                         next_user_id: None,
+                        outbound_public_base_url: Some(&state.public_base_url),
                     },
                 )
                 .await?;
@@ -567,6 +568,7 @@ pub async fn create_invite(
         None,
         None,
         event_payload,
+        Some(&state.public_base_url),
     )
     .await?;
 
