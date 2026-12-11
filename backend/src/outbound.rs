@@ -2,6 +2,11 @@ use std::{future::Future, pin::Pin, time::Duration};
 
 use chrono::{DateTime, Utc};
 use hmac::{Hmac, Mac};
+use lettre::{
+    message::Mailbox, transport::smtp::authentication::Credentials, AsyncSmtpTransport,
+    AsyncTransport, Message, Tokio1Executor,
+};
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use sha2::Sha256;
 use sqlx::{FromRow, PgPool, Postgres, Transaction};
@@ -9,9 +14,11 @@ use url::Url;
 use uuid::Uuid;
 
 use crate::{
+    config::{SmtpConfig, SmtpTlsMode},
     error::{AppError, AppResult},
     models::OutboundDelivery,
-    outbound_crypto::{decrypt_secret, is_forbidden_ip},
+    outbound_crypto::{decrypt_secret, encrypt_secret, is_forbidden_ip, mask_email},
+    AppState,
 };
 
 type HmacSha256 = Hmac<Sha256>;
@@ -58,6 +65,149 @@ pub type WebhookFuture<'a> = Pin<Box<dyn Future<Output = WebhookResponse> + Send
 /// Live runtime uses `ReqwestWebhookTransport`; tests inject offline mocks.
 pub trait WebhookTransport: Send + Sync {
     fn send<'a>(&'a self, req: WebhookRequest) -> WebhookFuture<'a>;
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct EmailMessage {
+    pub to: String,
+    pub subject: String,
+    pub text_body: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct EmailResponse {
+    pub error: Option<String>,
+}
+
+impl EmailResponse {
+    pub fn ok() -> Self {
+        Self { error: None }
+    }
+
+    pub fn err(msg: impl Into<String>) -> Self {
+        Self {
+            error: Some(msg.into()),
+        }
+    }
+
+    pub fn is_success(&self) -> bool {
+        self.error.is_none()
+    }
+}
+
+pub type EmailFuture<'a> = Pin<Box<dyn Future<Output = EmailResponse> + Send + 'a>>;
+
+/// Thin transport boundary for optional SMTP email delivery.
+/// Live runtime uses `LettreEmailTransport` (pure-Rust `tokio1-rustls-tls`); tests inject mocks.
+pub trait EmailTransport: Send + Sync {
+    fn send<'a>(&'a self, msg: EmailMessage) -> EmailFuture<'a>;
+}
+
+#[derive(Clone)]
+pub struct LettreEmailTransport {
+    mailer: AsyncSmtpTransport<Tokio1Executor>,
+    from: Mailbox,
+}
+
+impl LettreEmailTransport {
+    pub fn new(cfg: &SmtpConfig) -> AppResult<Self> {
+        let from = cfg
+            .from
+            .parse::<Mailbox>()
+            .map_err(|e| AppError::Internal(format!("invalid SMTP_FROM mailbox: {e}")))?;
+
+        let mut builder = match cfg.tls_mode {
+            SmtpTlsMode::StartTls => {
+                AsyncSmtpTransport::<Tokio1Executor>::starttls_relay(&cfg.host)
+                    .map_err(|e| AppError::Internal(format!("SMTP STARTTLS init failed: {e}")))?
+            }
+            SmtpTlsMode::Tls => AsyncSmtpTransport::<Tokio1Executor>::relay(&cfg.host)
+                .map_err(|e| AppError::Internal(format!("SMTP TLS init failed: {e}")))?,
+            SmtpTlsMode::None => AsyncSmtpTransport::<Tokio1Executor>::builder_dangerous(&cfg.host),
+        }
+        .port(cfg.port)
+        .timeout(Some(Duration::from_secs(15)));
+
+        if let Some(ref username) = cfg.username {
+            let password = cfg.password.clone().unwrap_or_default();
+            builder = builder.credentials(Credentials::new(username.clone(), password));
+        }
+
+        Ok(Self {
+            mailer: builder.build(),
+            from,
+        })
+    }
+}
+
+impl EmailTransport for LettreEmailTransport {
+    fn send<'a>(&'a self, msg: EmailMessage) -> EmailFuture<'a> {
+        Box::pin(async move {
+            let to_mailbox = match msg.to.parse::<Mailbox>() {
+                Ok(m) => m,
+                Err(_) => return EmailResponse::err("invalid recipient email address"),
+            };
+
+            let email = match Message::builder()
+                .from(self.from.clone())
+                .to(to_mailbox)
+                .subject(msg.subject)
+                .body(msg.text_body)
+            {
+                Ok(e) => e,
+                Err(_) => return EmailResponse::err("failed to build email message"),
+            };
+
+            match self.mailer.send(email).await {
+                Ok(_) => EmailResponse::ok(),
+                Err(err) => {
+                    // Never leak credentials or sensitive details into last_error.
+                    tracing::warn!(error = %err, "SMTP delivery failed");
+                    EmailResponse::err("SMTP server rejected or failed to deliver message")
+                }
+            }
+        })
+    }
+}
+
+/// Enqueues an encrypted SMTP email delivery inside the caller's SQL transaction.
+/// `payload_encrypted` stores AES-256-GCM encrypted JSON and is automatically wiped to `NULL`
+/// once the job reaches `delivered` or `dead_letter`.
+pub async fn enqueue_smtp_email_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    session_secret: &str,
+    organization_id: Uuid,
+    board_id: Option<Uuid>,
+    event_type: &str,
+    email: &EmailMessage,
+) -> AppResult<Uuid> {
+    let serialized = serde_json::to_vec(email)
+        .map_err(|e| AppError::Internal(format!("failed to serialize email job: {e}")))?;
+    let encrypted = encrypt_secret(session_secret, &serialized)?;
+    let recipient_summary = mask_email(&email.to);
+    let delivery_id = Uuid::new_v4();
+
+    sqlx::query(
+        r#"
+        INSERT INTO outbound_deliveries (
+            id, organization_id, board_id, channel_id, delivery_kind,
+            event_type, recipient_summary, payload, payload_encrypted,
+            status, attempt_count, max_attempts
+        )
+        VALUES ($1, $2, $3, NULL, 'smtp_email', $4, $5, NULL, $6, 'pending', 0, $7)
+        "#,
+    )
+    .bind(delivery_id)
+    .bind(organization_id)
+    .bind(board_id)
+    .bind(event_type)
+    .bind(&recipient_summary)
+    .bind(&encrypted)
+    .bind(DEFAULT_MAX_ATTEMPTS)
+    .execute(&mut **tx)
+    .await?;
+
+    Ok(delivery_id)
 }
 
 #[derive(Debug, Clone)]
@@ -749,6 +899,237 @@ pub async fn attempt_webhook_delivery(
     };
 
     Ok(updated)
+}
+
+#[derive(FromRow)]
+struct ClaimedDeliveryRow {
+    id: Uuid,
+    organization_id: Uuid,
+    channel_id: Option<Uuid>,
+    delivery_kind: String,
+    event_type: String,
+    payload: Option<Value>,
+    payload_encrypted: Option<Vec<u8>>,
+    attempt_count: i32,
+    max_attempts: i32,
+}
+
+async fn attempt_smtp_delivery(
+    db: &PgPool,
+    session_secret: &str,
+    email_transport: Option<&dyn EmailTransport>,
+    row: &ClaimedDeliveryRow,
+) -> AppResult<()> {
+    let (Some(transport), Some(ref encrypted_blob)) = (email_transport, &row.payload_encrypted)
+    else {
+        sqlx::query(
+            r#"
+            UPDATE outbound_deliveries
+            SET status = 'dead_letter',
+                last_error = 'SMTP transport not configured or encrypted payload unavailable',
+                payload_encrypted = NULL
+            WHERE id = $1 AND organization_id = $2
+            "#,
+        )
+        .bind(row.id)
+        .bind(row.organization_id)
+        .execute(db)
+        .await?;
+        return Ok(());
+    };
+
+    let decrypted = match decrypt_secret(session_secret, encrypted_blob) {
+        Ok(b) => b,
+        Err(_) => {
+            sqlx::query(
+                r#"
+                UPDATE outbound_deliveries
+                SET status = 'dead_letter',
+                    last_error = 'failed to decrypt email payload',
+                    payload_encrypted = NULL
+                WHERE id = $1 AND organization_id = $2
+                "#,
+            )
+            .bind(row.id)
+            .bind(row.organization_id)
+            .execute(db)
+            .await?;
+            return Ok(());
+        }
+    };
+
+    let msg: EmailMessage = match serde_json::from_slice(&decrypted) {
+        Ok(m) => m,
+        Err(_) => {
+            sqlx::query(
+                r#"
+                UPDATE outbound_deliveries
+                SET status = 'dead_letter',
+                    last_error = 'corrupted email job payload',
+                    payload_encrypted = NULL
+                WHERE id = $1 AND organization_id = $2
+                "#,
+            )
+            .bind(row.id)
+            .bind(row.organization_id)
+            .execute(db)
+            .await?;
+            return Ok(());
+        }
+    };
+
+    let resp = transport.send(msg).await;
+    let next_attempts = row.attempt_count + 1;
+
+    if resp.is_success() {
+        sqlx::query(
+            r#"
+            UPDATE outbound_deliveries
+            SET status = 'delivered',
+                attempt_count = $1,
+                last_error = NULL,
+                delivered_at = now(),
+                payload_encrypted = NULL
+            WHERE id = $2 AND organization_id = $3
+            "#,
+        )
+        .bind(next_attempts)
+        .bind(row.id)
+        .bind(row.organization_id)
+        .execute(db)
+        .await?;
+    } else {
+        let err_msg = sanitize_error_message(
+            resp.error
+                .as_deref()
+                .unwrap_or("SMTP email delivery failed"),
+        );
+        if next_attempts >= row.max_attempts {
+            sqlx::query(
+                r#"
+                UPDATE outbound_deliveries
+                SET status = 'dead_letter',
+                    attempt_count = $1,
+                    last_error = $2,
+                    payload_encrypted = NULL
+                WHERE id = $3 AND organization_id = $4
+                "#,
+            )
+            .bind(next_attempts)
+            .bind(&err_msg)
+            .bind(row.id)
+            .bind(row.organization_id)
+            .execute(db)
+            .await?;
+        } else {
+            let backoff_secs = retry_backoff_seconds(next_attempts);
+            sqlx::query(
+                r#"
+                UPDATE outbound_deliveries
+                SET status = 'failed',
+                    attempt_count = $1,
+                    last_error = $2,
+                    next_attempt_at = now() + ($3 * interval '1 second')
+                WHERE id = $4 AND organization_id = $5
+                "#,
+            )
+            .bind(next_attempts)
+            .bind(&err_msg)
+            .bind(backoff_secs)
+            .bind(row.id)
+            .bind(row.organization_id)
+            .execute(db)
+            .await?;
+        }
+    }
+
+    Ok(())
+}
+
+/// Claims up to 20 due `outbound_deliveries` rows via `FOR UPDATE SKIP LOCKED`,
+/// leases them briefly to avoid holding DB row locks across network I/O, and delivers them
+/// through the configured `WebhookTransport` and `EmailTransport`.
+/// Returns the number of claimed deliveries processed in this batch.
+pub async fn process_due_deliveries(state: &AppState) -> AppResult<usize> {
+    let mut tx = state.db.begin().await?;
+    let claimed = sqlx::query_as::<_, ClaimedDeliveryRow>(
+        r#"
+        SELECT
+            id, organization_id, channel_id, delivery_kind, event_type,
+            payload, payload_encrypted, attempt_count, max_attempts
+        FROM outbound_deliveries
+        WHERE status IN ('pending', 'failed')
+          AND next_attempt_at <= now()
+        ORDER BY next_attempt_at ASC
+        LIMIT 20
+        FOR UPDATE SKIP LOCKED
+        "#,
+    )
+    .fetch_all(&mut *tx)
+    .await?;
+
+    if claimed.is_empty() {
+        tx.commit().await?;
+        return Ok(0);
+    }
+
+    // Short visibility lease while network calls execute outside the SQL transaction.
+    let ids: Vec<Uuid> = claimed.iter().map(|r| r.id).collect();
+    sqlx::query(
+        r#"
+        UPDATE outbound_deliveries
+        SET next_attempt_at = now() + interval '60 seconds'
+        WHERE id = ANY($1)
+        "#,
+    )
+    .bind(&ids)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+
+    let count = claimed.len();
+    for row in claimed {
+        match row.delivery_kind.as_str() {
+            "webhook" => {
+                if let Err(err) = attempt_webhook_delivery(
+                    &state.db,
+                    &state.session_secret,
+                    state.allow_insecure_webhooks,
+                    state.webhook_transport.as_ref(),
+                    WebhookAttemptInput {
+                        delivery_id: row.id,
+                        organization_id: row.organization_id,
+                        channel_id: row.channel_id,
+                        event_type: &row.event_type,
+                        payload: row.payload.as_ref(),
+                        current_attempt_count: row.attempt_count,
+                        max_attempts: row.max_attempts,
+                    },
+                )
+                .await
+                {
+                    tracing::error!(delivery_id = %row.id, error = %err, "webhook delivery processing error");
+                }
+            }
+            "smtp_email" => {
+                if let Err(err) = attempt_smtp_delivery(
+                    &state.db,
+                    &state.session_secret,
+                    state.email_transport.as_deref(),
+                    &row,
+                )
+                .await
+                {
+                    tracing::error!(delivery_id = %row.id, error = %err, "SMTP delivery processing error");
+                }
+            }
+            other => {
+                tracing::warn!(delivery_id = %row.id, kind = %other, "unknown delivery_kind in outbox");
+            }
+        }
+    }
+
+    Ok(count)
 }
 
 #[cfg(test)]

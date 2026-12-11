@@ -4,7 +4,12 @@ use serde_json::{json, Value};
 use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
-use crate::{communication::ensure_item_watcher_tx, error::AppResult, events::emit_org_event_tx};
+use crate::{
+    communication::ensure_item_watcher_tx,
+    error::AppResult,
+    events::emit_org_event_tx,
+    outbound::{build_action_url, enqueue_smtp_email_tx, EmailMessage},
+};
 
 pub const VALID_NOTIFICATION_EVENT_TYPES: &[&str] = &[
     "team.task_unassigned",
@@ -42,8 +47,27 @@ pub trait NotificationSink: Send + Sync {
     ) -> SinkFuture<'a>;
 }
 
-#[derive(Debug, Default)]
-pub struct InAppDbSink;
+#[derive(Debug, Clone)]
+struct SmtpOutboxContext {
+    session_secret: String,
+    public_base_url: String,
+}
+
+#[derive(Debug, Default, Clone)]
+pub struct InAppDbSink {
+    smtp_outbox: Option<SmtpOutboxContext>,
+}
+
+impl InAppDbSink {
+    pub fn with_smtp_outbox(session_secret: String, public_base_url: String) -> Self {
+        Self {
+            smtp_outbox: Some(SmtpOutboxContext {
+                session_secret,
+                public_base_url,
+            }),
+        }
+    }
+}
 
 impl NotificationSink for InAppDbSink {
     fn dispatch_in_tx<'a>(
@@ -52,9 +76,9 @@ impl NotificationSink for InAppDbSink {
         event: &'a NotificationEvent,
     ) -> SinkFuture<'a> {
         Box::pin(async move {
-            let in_app_enabled: Option<bool> = sqlx::query_scalar(
+            let prefs: Option<(bool, bool)> = sqlx::query_as(
                 r#"
-                SELECT in_app_enabled
+                SELECT in_app_enabled, email_enabled
                 FROM notification_preferences
                 WHERE organization_id = $1 AND user_id = $2 AND event_type = $3
                 "#,
@@ -65,63 +89,111 @@ impl NotificationSink for InAppDbSink {
             .fetch_optional(&mut **tx)
             .await?;
 
-            // Defaults to true when user has not explicitly disabled in-app notifications.
-            if !in_app_enabled.unwrap_or(true) {
-                return Ok(false);
-            }
+            // Defaults to in_app=true, email=false when user has not explicitly saved preferences.
+            let (in_app_enabled, email_enabled) = prefs.unwrap_or((true, false));
 
-            if event.dedupe_unread_by_item_team {
-                if let (Some(item_id), Some(team_id)) = (event.item_id, event.team_id) {
-                    let already_unread: bool = sqlx::query_scalar(
-                        r#"
-                        SELECT EXISTS(
-                            SELECT 1
-                            FROM notifications
-                            WHERE organization_id = $1
-                              AND user_id = $2
-                              AND event_type = $3
-                              AND item_id = $4
-                              AND team_id = $5
-                              AND read_at IS NULL
+            let mut inserted_in_app = false;
+
+            if in_app_enabled {
+                let mut skip_dedupe = false;
+                if event.dedupe_unread_by_item_team {
+                    if let (Some(item_id), Some(team_id)) = (event.item_id, event.team_id) {
+                        let already_unread: bool = sqlx::query_scalar(
+                            r#"
+                            SELECT EXISTS(
+                                SELECT 1
+                                FROM notifications
+                                WHERE organization_id = $1
+                                  AND user_id = $2
+                                  AND event_type = $3
+                                  AND item_id = $4
+                                  AND team_id = $5
+                                  AND read_at IS NULL
+                            )
+                            "#,
                         )
+                        .bind(event.organization_id)
+                        .bind(event.recipient_user_id)
+                        .bind(&event.event_type)
+                        .bind(item_id)
+                        .bind(team_id)
+                        .fetch_one(&mut **tx)
+                        .await?;
+
+                        if already_unread {
+                            skip_dedupe = true;
+                        }
+                    }
+                }
+
+                if !skip_dedupe {
+                    sqlx::query(
+                        r#"
+                        INSERT INTO notifications (
+                            id, organization_id, user_id, event_type,
+                            item_id, team_id, title, body, payload
+                        )
+                        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
                         "#,
                     )
+                    .bind(Uuid::new_v4())
                     .bind(event.organization_id)
                     .bind(event.recipient_user_id)
                     .bind(&event.event_type)
-                    .bind(item_id)
-                    .bind(team_id)
-                    .fetch_one(&mut **tx)
+                    .bind(event.item_id)
+                    .bind(event.team_id)
+                    .bind(&event.title)
+                    .bind(&event.body)
+                    .bind(&event.payload)
+                    .execute(&mut **tx)
                     .await?;
+                    inserted_in_app = true;
+                }
+            }
 
-                    if already_unread {
-                        return Ok(false);
+            // Enqueue optional SMTP email in the same SQL transaction when enabled by user prefs
+            // and SMTP is configured on the server.
+            if email_enabled {
+                if let Some(ref smtp_ctx) = self.smtp_outbox {
+                    let recipient_email: Option<String> =
+                        sqlx::query_scalar("SELECT email FROM users WHERE id = $1")
+                            .bind(event.recipient_user_id)
+                            .fetch_optional(&mut **tx)
+                            .await?;
+
+                    if let Some(to_email) = recipient_email {
+                        let board_id = event
+                            .payload
+                            .get("board_id")
+                            .and_then(|v| v.as_str())
+                            .and_then(|s| Uuid::parse_str(s).ok());
+                        let action_url =
+                            build_action_url(&smtp_ctx.public_base_url, &event.payload);
+                        let body_text = match event.body.as_deref() {
+                            Some(b) if !b.is_empty() => {
+                                format!("{b}\n\nOpen in Ashlar: {action_url}\n")
+                            }
+                            _ => format!("{}\n\nOpen in Ashlar: {action_url}\n", event.title),
+                        };
+                        let email_msg = EmailMessage {
+                            to: to_email,
+                            subject: format!("[Ashlar] {}", event.title),
+                            text_body: body_text,
+                        };
+                        enqueue_smtp_email_tx(
+                            tx,
+                            &smtp_ctx.session_secret,
+                            event.organization_id,
+                            board_id,
+                            &event.event_type,
+                            &email_msg,
+                        )
+                        .await?;
                     }
                 }
             }
 
-            sqlx::query(
-                r#"
-                INSERT INTO notifications (
-                    id, organization_id, user_id, event_type,
-                    item_id, team_id, title, body, payload
-                )
-                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-                "#,
-            )
-            .bind(Uuid::new_v4())
-            .bind(event.organization_id)
-            .bind(event.recipient_user_id)
-            .bind(&event.event_type)
-            .bind(event.item_id)
-            .bind(event.team_id)
-            .bind(&event.title)
-            .bind(&event.body)
-            .bind(&event.payload)
-            .execute(&mut **tx)
-            .await?;
-
-            Ok(true)
+            Ok(inserted_in_app)
         })
     }
 }

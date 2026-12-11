@@ -15,7 +15,7 @@ Ensure `main` includes the M5 hardening fixes (`6d632d8`) and branding integrati
   - Wire transactional webhook enqueue into `emit_org_event_tx` with strict confidential-board routing (`visibility = 'restricted'` boards NEVER enqueue to org-wide channels) and ensure demo seeding skips outbound enqueue while `reset_demo` cleans up demo org channels/deliveries.
   - Add integration tests covering CRUD, one-time generic signing secret display, masked URLs, SSRF rejection, HR restricted-board isolation against non-HR admins, and non-leakage of HR events to org-wide channels.
 
-- [ ] **Slice 3: Transactional Outbox Worker, Optional SMTP Delivery & Manual Retry**
+- [x] **Slice 3: Transactional Outbox Worker, Optional SMTP Delivery & Manual Retry**
   - Implement pluggable `WebhookTransport` (`ReqwestWebhookTransport` with DNS-resolution IP validation + `redirect::Policy::none()` + 10s timeout) and `EmailTransport` (`LettreEmailTransport`) traits plus in-memory test mocks.
   - Implement `process_due_deliveries` (`FOR UPDATE SKIP LOCKED`), background Tokio worker loop in `main.rs`, exponential backoff (`10s -> 30s -> 2m -> 10m -> dead_letter`), dead-lettering on deleted/disabled channels, and automatic wiping of `payload_encrypted` upon completion/dead-letter.
   - Wire optional SMTP into `InviteDelivery` (outbox-backed invite email) and `NotificationSink` (respecting `notification_preferences.email_enabled = true` inside the same SQL transaction).

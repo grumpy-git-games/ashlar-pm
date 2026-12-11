@@ -1,5 +1,5 @@
 use axum::{
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::StatusCode,
     Json,
 };
@@ -25,6 +25,14 @@ use crate::{
 };
 
 const VALID_PROVIDERS: &[&str] = &["discord", "slack", "generic"];
+const VALID_DELIVERY_STATUSES: &[&str] = &["pending", "delivered", "failed", "dead_letter"];
+
+#[derive(Deserialize)]
+pub struct ListDeliveriesQuery {
+    pub channel_id: Option<Uuid>,
+    pub status: Option<String>,
+    pub limit: Option<i64>,
+}
 
 #[derive(Serialize)]
 pub struct IntegrationsStatusResponse {
@@ -152,7 +160,7 @@ pub async fn get_integrations_status(
     State(state): State<AppState>,
 ) -> AppResult<Json<IntegrationsStatusResponse>> {
     Ok(Json(IntegrationsStatusResponse {
-        smtp_configured: state.smtp_config.is_some(),
+        smtp_configured: state.smtp_config.is_some() || state.email_transport.is_some(),
         public_base_url: state.public_base_url.clone(),
         allow_insecure_webhooks: state.allow_insecure_webhooks,
     }))
@@ -554,4 +562,198 @@ pub async fn test_outbound_channel(
     .await?;
 
     Ok(Json(delivery))
+}
+
+fn validate_optional_status(raw: Option<&str>) -> AppResult<Option<&str>> {
+    match raw.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(st) if VALID_DELIVERY_STATUSES.contains(&st) => Ok(Some(st)),
+        Some(_) => Err(AppError::BadRequest(format!(
+            "invalid status; must be one of {}",
+            VALID_DELIVERY_STATUSES.join(", ")
+        ))),
+        None => Ok(None),
+    }
+}
+
+pub async fn list_org_deliveries(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Query(query): Query<ListDeliveriesQuery>,
+) -> AppResult<Json<Vec<OutboundDelivery>>> {
+    auth.require_org_admin()?;
+
+    let status_filter = validate_optional_status(query.status.as_deref())?;
+    let limit = query.limit.unwrap_or(50).clamp(1, 200);
+
+    let deliveries = if auth.is_org_owner() {
+        sqlx::query_as::<_, OutboundDelivery>(
+            r#"
+            SELECT
+                d.id, d.organization_id, d.board_id, d.channel_id, d.delivery_kind,
+                d.event_type, d.recipient_summary, d.status, d.attempt_count, d.max_attempts,
+                d.next_attempt_at, d.last_http_status, d.last_error, d.delivered_at, d.created_at
+            FROM outbound_deliveries d
+            WHERE d.organization_id = $1
+              AND ($2::UUID IS NULL OR d.channel_id = $2)
+              AND ($3::TEXT IS NULL OR d.status = $3)
+            ORDER BY d.created_at DESC
+            LIMIT $4
+            "#,
+        )
+        .bind(auth.organization_id)
+        .bind(query.channel_id)
+        .bind(status_filter)
+        .bind(limit)
+        .fetch_all(&state.db)
+        .await?
+    } else {
+        // Non-owner admin: strictly exclude deliveries belonging to restricted boards
+        // that this admin does not have access to.
+        sqlx::query_as::<_, OutboundDelivery>(
+            r#"
+            SELECT
+                d.id, d.organization_id, d.board_id, d.channel_id, d.delivery_kind,
+                d.event_type, d.recipient_summary, d.status, d.attempt_count, d.max_attempts,
+                d.next_attempt_at, d.last_http_status, d.last_error, d.delivered_at, d.created_at
+            FROM outbound_deliveries d
+            LEFT JOIN boards b
+                ON b.id = d.board_id AND b.organization_id = d.organization_id
+            WHERE d.organization_id = $1
+              AND ($2::UUID IS NULL OR d.channel_id = $2)
+              AND ($3::TEXT IS NULL OR d.status = $3)
+              AND (
+                  d.board_id IS NULL
+                  OR b.visibility = 'org'
+                  OR EXISTS (
+                      SELECT 1
+                      FROM board_teams bt
+                      INNER JOIN team_members tm
+                          ON tm.team_id = bt.team_id AND tm.organization_id = bt.organization_id
+                      WHERE bt.board_id = b.id
+                        AND bt.organization_id = b.organization_id
+                        AND tm.user_id = $4
+                  )
+                  OR EXISTS (
+                      SELECT 1
+                      FROM board_members bm
+                      WHERE bm.board_id = b.id
+                        AND bm.organization_id = b.organization_id
+                        AND bm.user_id = $4
+                  )
+              )
+            ORDER BY d.created_at DESC
+            LIMIT $5
+            "#,
+        )
+        .bind(auth.organization_id)
+        .bind(query.channel_id)
+        .bind(status_filter)
+        .bind(auth.user_id)
+        .bind(limit)
+        .fetch_all(&state.db)
+        .await?
+    };
+
+    Ok(Json(deliveries))
+}
+
+pub async fn list_board_deliveries(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(board_id): Path<Uuid>,
+    Query(query): Query<ListDeliveriesQuery>,
+) -> AppResult<Json<Vec<OutboundDelivery>>> {
+    ensure_board_access(&state.db, &auth, board_id).await?;
+    ensure_board_manage_access(&state.db, &auth, board_id).await?;
+
+    let status_filter = validate_optional_status(query.status.as_deref())?;
+    let limit = query.limit.unwrap_or(50).clamp(1, 200);
+
+    let deliveries = sqlx::query_as::<_, OutboundDelivery>(
+        r#"
+        SELECT
+            id, organization_id, board_id, channel_id, delivery_kind,
+            event_type, recipient_summary, status, attempt_count, max_attempts,
+            next_attempt_at, last_http_status, last_error, delivered_at, created_at
+        FROM outbound_deliveries
+        WHERE organization_id = $1
+          AND board_id = $2
+          AND ($3::UUID IS NULL OR channel_id = $3)
+          AND ($4::TEXT IS NULL OR status = $4)
+        ORDER BY created_at DESC
+        LIMIT $5
+        "#,
+    )
+    .bind(auth.organization_id)
+    .bind(board_id)
+    .bind(query.channel_id)
+    .bind(status_filter)
+    .bind(limit)
+    .fetch_all(&state.db)
+    .await?;
+
+    Ok(Json(deliveries))
+}
+
+#[derive(FromRow)]
+struct RetryDeliveryLockRow {
+    board_id: Option<Uuid>,
+    delivery_kind: String,
+    status: String,
+}
+
+pub async fn retry_outbound_delivery(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(delivery_id): Path<Uuid>,
+) -> AppResult<Json<OutboundDelivery>> {
+    let existing = sqlx::query_as::<_, RetryDeliveryLockRow>(
+        r#"
+        SELECT board_id, delivery_kind, status
+        FROM outbound_deliveries
+        WHERE id = $1 AND organization_id = $2
+        "#,
+    )
+    .bind(delivery_id)
+    .bind(auth.organization_id)
+    .fetch_optional(&state.db)
+    .await?
+    .ok_or_else(|| AppError::NotFound("outbound delivery not found".to_string()))?;
+
+    authorize_channel_management(&state.db, &auth, existing.board_id).await?;
+
+    if existing.status != "dead_letter" {
+        return Err(AppError::Conflict(
+            "only dead_letter deliveries can be manually retried".to_string(),
+        ));
+    }
+
+    if existing.delivery_kind == "smtp_email" {
+        return Err(AppError::Conflict(
+            "dead-lettered email deliveries cannot be replayed because encrypted content was redacted"
+                .to_string(),
+        ));
+    }
+
+    let updated = sqlx::query_as::<_, OutboundDelivery>(
+        r#"
+        UPDATE outbound_deliveries
+        SET status = 'pending',
+            attempt_count = 0,
+            next_attempt_at = now(),
+            last_error = NULL,
+            last_http_status = NULL
+        WHERE id = $1 AND organization_id = $2
+        RETURNING
+            id, organization_id, board_id, channel_id, delivery_kind,
+            event_type, recipient_summary, status, attempt_count, max_attempts,
+            next_attempt_at, last_http_status, last_error, delivered_at, created_at
+        "#,
+    )
+    .bind(delivery_id)
+    .bind(auth.organization_id)
+    .fetch_one(&state.db)
+    .await?;
+
+    Ok(Json(updated))
 }

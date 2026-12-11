@@ -863,7 +863,7 @@ async fn seed_game_dev_board(
         },
     ];
 
-    let sink = InAppDbSink;
+    let sink = InAppDbSink::default();
     let mut col_positions = [0i32; 4];
     for (idx, item) in items.iter().enumerate() {
         let (col_id, is_done) = col_ids[item.col_idx];
@@ -1877,7 +1877,7 @@ async fn seed_hr_board(
         due_offset: i64,
     }
 
-    let sink = InAppDbSink;
+    let sink = InAppDbSink::default();
     let hr_subtasks = [
         HrSubtaskSeed {
             col_idx: 4, // Hired (Done)
