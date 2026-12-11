@@ -1,10 +1,42 @@
-use std::env;
+use std::{env, fmt};
 use thiserror::Error;
 
 pub const MIN_SESSION_SECRET_LEN: usize = 32;
 pub const DEFAULT_UPLOAD_DIR: &str = "./uploads";
 pub const DEFAULT_MAX_UPLOAD_BYTES: usize = 10_485_760; // 10 MiB
 pub const HARD_MAX_UPLOAD_BYTES: usize = 52_428_800; // 50 MiB
+pub const DEFAULT_PUBLIC_BASE_URL: &str = "http://localhost:8080";
+pub const DEFAULT_SMTP_PORT: u16 = 587;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SmtpTlsMode {
+    StartTls,
+    Tls,
+    None,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct SmtpConfig {
+    pub host: String,
+    pub port: u16,
+    pub username: Option<String>,
+    pub password: Option<String>,
+    pub from: String,
+    pub tls_mode: SmtpTlsMode,
+}
+
+impl fmt::Debug for SmtpConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SmtpConfig")
+            .field("host", &self.host)
+            .field("port", &self.port)
+            .field("username", &self.username)
+            .field("password", &self.password.as_ref().map(|_| "[REDACTED]"))
+            .field("from", &self.from)
+            .field("tls_mode", &self.tls_mode)
+            .finish()
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct AppConfig {
@@ -17,6 +49,9 @@ pub struct AppConfig {
     pub trust_proxy_headers: bool,
     pub upload_dir: String,
     pub max_upload_bytes: usize,
+    pub public_base_url: String,
+    pub allow_insecure_webhooks: bool,
+    pub smtp: Option<SmtpConfig>,
 }
 
 #[derive(Debug, Error)]
@@ -29,6 +64,14 @@ pub enum ConfigError {
     InvalidPort(String),
     #[error("invalid MAX_UPLOAD_BYTES value (must be 1..={HARD_MAX_UPLOAD_BYTES}): {0}")]
     InvalidMaxUploadBytes(String),
+    #[error("invalid PUBLIC_BASE_URL value (must start with http:// or https://): {0}")]
+    InvalidPublicBaseUrl(String),
+    #[error("invalid SMTP_PORT value: {0}")]
+    InvalidSmtpPort(String),
+    #[error("invalid SMTP_FROM mailbox value: {0}")]
+    InvalidSmtpFrom(String),
+    #[error("invalid SMTP_TLS_MODE value (must be starttls, tls, or none): {0}")]
+    InvalidSmtpTlsMode(String),
 }
 
 impl AppConfig {
@@ -101,6 +144,81 @@ impl AppConfig {
             None => DEFAULT_MAX_UPLOAD_BYTES,
         };
 
+        let public_base_url = match lookup("PUBLIC_BASE_URL")
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+        {
+            Some(raw) => {
+                let normalized = raw.trim_end_matches('/').to_string();
+                let parsed = url::Url::parse(&normalized)
+                    .map_err(|_| ConfigError::InvalidPublicBaseUrl(raw.clone()))?;
+                if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
+                    return Err(ConfigError::InvalidPublicBaseUrl(raw));
+                }
+                normalized
+            }
+            None => DEFAULT_PUBLIC_BASE_URL.to_string(),
+        };
+
+        let allow_insecure_webhooks = lookup("ALLOW_INSECURE_WEBHOOKS")
+            .map(|v| v.trim() == "true")
+            .unwrap_or(false);
+
+        let smtp = match lookup("SMTP_HOST")
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+        {
+            Some(smtp_host) => {
+                let smtp_port = match lookup("SMTP_PORT")
+                    .map(|v| v.trim().to_string())
+                    .filter(|v| !v.is_empty())
+                {
+                    Some(raw) => raw
+                        .parse::<u16>()
+                        .map_err(|_| ConfigError::InvalidSmtpPort(raw))?,
+                    None => DEFAULT_SMTP_PORT,
+                };
+
+                let smtp_from = lookup("SMTP_FROM")
+                    .map(|v| v.trim().to_string())
+                    .filter(|v| !v.is_empty())
+                    .ok_or(ConfigError::MissingEnv("SMTP_FROM"))?;
+
+                smtp_from
+                    .parse::<lettre::message::Mailbox>()
+                    .map_err(|_| ConfigError::InvalidSmtpFrom(smtp_from.clone()))?;
+
+                let tls_mode = match lookup("SMTP_TLS_MODE")
+                    .map(|v| v.trim().to_ascii_lowercase())
+                    .filter(|v| !v.is_empty())
+                {
+                    Some(raw) => match raw.as_str() {
+                        "starttls" => SmtpTlsMode::StartTls,
+                        "tls" => SmtpTlsMode::Tls,
+                        "none" => SmtpTlsMode::None,
+                        _ => return Err(ConfigError::InvalidSmtpTlsMode(raw)),
+                    },
+                    None => SmtpTlsMode::StartTls,
+                };
+
+                let username = lookup("SMTP_USERNAME")
+                    .map(|v| v.trim().to_string())
+                    .filter(|v| !v.is_empty());
+
+                let password = lookup("SMTP_PASSWORD").filter(|v| !v.is_empty());
+
+                Some(SmtpConfig {
+                    host: smtp_host,
+                    port: smtp_port,
+                    username,
+                    password,
+                    from: smtp_from,
+                    tls_mode,
+                })
+            }
+            None => None,
+        };
+
         Ok(Self {
             host,
             port,
@@ -111,6 +229,9 @@ impl AppConfig {
             trust_proxy_headers,
             upload_dir,
             max_upload_bytes,
+            public_base_url,
+            allow_insecure_webhooks,
+            smtp,
         })
     }
 
@@ -173,6 +294,58 @@ mod tests {
         assert!(!cfg.trust_proxy_headers);
         assert_eq!(cfg.upload_dir, DEFAULT_UPLOAD_DIR);
         assert_eq!(cfg.max_upload_bytes, DEFAULT_MAX_UPLOAD_BYTES);
+        assert_eq!(cfg.public_base_url, DEFAULT_PUBLIC_BASE_URL);
+        assert!(!cfg.allow_insecure_webhooks);
+        assert!(cfg.smtp.is_none());
+    }
+
+    #[test]
+    fn validates_public_base_url_and_smtp_config() {
+        let bad_url = AppConfig::from_lookup(lookup_from(&[
+            ("DATABASE_URL", "postgres://user:pass@localhost:5432/db"),
+            ("SESSION_SECRET", "0123456789abcdef0123456789abcdef"),
+            ("PUBLIC_BASE_URL", "ftp://example.com"),
+        ]))
+        .unwrap_err();
+        assert!(matches!(bad_url, ConfigError::InvalidPublicBaseUrl(_)));
+
+        let missing_from = AppConfig::from_lookup(lookup_from(&[
+            ("DATABASE_URL", "postgres://user:pass@localhost:5432/db"),
+            ("SESSION_SECRET", "0123456789abcdef0123456789abcdef"),
+            ("SMTP_HOST", "smtp.example.com"),
+        ]))
+        .unwrap_err();
+        assert!(matches!(missing_from, ConfigError::MissingEnv("SMTP_FROM")));
+
+        let bad_tls = AppConfig::from_lookup(lookup_from(&[
+            ("DATABASE_URL", "postgres://user:pass@localhost:5432/db"),
+            ("SESSION_SECRET", "0123456789abcdef0123456789abcdef"),
+            ("SMTP_HOST", "smtp.example.com"),
+            ("SMTP_FROM", "Ashlar <noreply@example.com>"),
+            ("SMTP_TLS_MODE", "sslv2"),
+        ]))
+        .unwrap_err();
+        assert!(matches!(bad_tls, ConfigError::InvalidSmtpTlsMode(_)));
+
+        let ok = AppConfig::from_lookup(lookup_from(&[
+            ("DATABASE_URL", "postgres://user:pass@localhost:5432/db"),
+            ("SESSION_SECRET", "0123456789abcdef0123456789abcdef"),
+            ("PUBLIC_BASE_URL", "https://ashlar.example.com///"),
+            ("ALLOW_INSECURE_WEBHOOKS", "true"),
+            ("SMTP_HOST", "smtp.example.com"),
+            ("SMTP_PORT", "465"),
+            ("SMTP_FROM", "Ashlar <noreply@example.com>"),
+            ("SMTP_USERNAME", "mailer"),
+            ("SMTP_PASSWORD", "super-secret-pass"),
+            ("SMTP_TLS_MODE", "tls"),
+        ]))
+        .expect("valid smtp config");
+        assert_eq!(ok.public_base_url, "https://ashlar.example.com");
+        assert!(ok.allow_insecure_webhooks);
+        let smtp = ok.smtp.expect("smtp configured");
+        assert_eq!(smtp.port, 465);
+        assert_eq!(smtp.tls_mode, SmtpTlsMode::Tls);
+        assert!(!format!("{smtp:?}").contains("super-secret-pass"));
     }
 
     #[test]

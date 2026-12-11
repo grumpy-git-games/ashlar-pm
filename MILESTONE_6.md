@@ -2,7 +2,7 @@
 
 Ensure `main` includes the M5 hardening fixes (`6d632d8`) and branding integration (`bf5b68c`), then create branch `feat/milestone-6` and execute these slices sequentially. Run all verification checks in `AGENTS.md` before each commit.
 
-- [ ] **Slice 1: Migration, Config, Secret Encryption & SSRF Validator**
+- [x] **Slice 1: Migration, Config, Secret Encryption & SSRF Validator**
   - Add pure-Rust TLS dependencies (`reqwest` with `rustls-tls`, `lettre` with `tokio1-rustls-tls`, `hmac`, `aes-gcm`, `url`) to `/backend/Cargo.toml`.
   - Add SQLx migration `0007_milestone_6.sql` creating `outbound_channels` and `outbound_deliveries` with all `CHECK` constraints and partial indexes.
   - Extend `AppConfig` (`PUBLIC_BASE_URL`, `ALLOW_INSECURE_WEBHOOKS`, optional `SMTP_HOST`/`SMTP_PORT`/`SMTP_USERNAME`/`SMTP_PASSWORD`/`SMTP_FROM`/`SMTP_TLS_MODE`) with fail-fast startup validation when `SMTP_HOST` is set without `SMTP_FROM` or with an invalid `SMTP_TLS_MODE`.

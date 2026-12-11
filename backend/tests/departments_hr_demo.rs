@@ -407,6 +407,9 @@ async fn demo_hr_board_privacy_across_personas_and_onboarding_subtasks() {
             .to_string_lossy()
             .to_string(),
         max_upload_bytes: 10_485_760,
+        public_base_url: "http://localhost:8080".to_string(),
+        allow_insecure_webhooks: false,
+        smtp: None,
     })
     .await
     .unwrap();
