@@ -15,6 +15,7 @@ import {
   SlidersHorizontal,
   Tag,
   Trash2,
+  Webhook,
   X,
 } from 'lucide-react';
 import { api, ApiError } from '../api';
@@ -34,6 +35,7 @@ import type {
 } from '../types';
 import { canUserManageBoard } from '../utils/itemMeta';
 import { formatBytes } from '../utils/safeMarkdown';
+import { OutboundWebhooksPanel } from './OutboundWebhooksPanel';
 
 interface BoardSettingsModalProps {
   open: boolean;
@@ -106,7 +108,9 @@ export function BoardSettingsModal({
   const [error, setError] = useState<string | null>(null);
 
   // Settings tab + Communication Audit Log state
-  const [activeTab, setActiveTab] = useState<'general' | 'audit'>('general');
+  const [activeTab, setActiveTab] = useState<'general' | 'webhooks' | 'audit'>(
+    'general'
+  );
   const [auditFilter, setAuditFilter] = useState<
     'all' | 'item_comment' | 'board_message'
   >('all');
@@ -485,6 +489,18 @@ export function BoardSettingsModal({
             </button>
             <button
               type="button"
+              onClick={() => setActiveTab('webhooks')}
+              className={`flex-1 inline-flex items-center justify-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
+                activeTab === 'webhooks'
+                  ? 'bg-white dark:bg-[#2A323D] text-slate-900 dark:text-slate-100 shadow-sm'
+                  : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+              }`}
+            >
+              <Webhook className="h-3.5 w-3.5 text-[#C59B27] dark:text-[#D4AF37]" />
+              Webhooks
+            </button>
+            <button
+              type="button"
               onClick={() => setActiveTab('audit')}
               className={`flex-1 inline-flex items-center justify-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
                 activeTab === 'audit'
@@ -504,7 +520,9 @@ export function BoardSettingsModal({
           </div>
         )}
 
-        {activeTab === 'audit' && canManageBoard ? (
+        {activeTab === 'webhooks' && canManageBoard ? (
+          <OutboundWebhooksPanel scope="board" board={board} />
+        ) : activeTab === 'audit' && canManageBoard ? (
           <div className="space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <p className="text-xs text-slate-500 dark:text-slate-400">

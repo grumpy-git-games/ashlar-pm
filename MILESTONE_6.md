@@ -22,7 +22,7 @@ Ensure `main` includes the M5 hardening fixes (`6d632d8`) and branding integrati
   - Implement `GET /api/v1/outbound-deliveries` (restricted-board-filtered), `GET /api/v1/boards/:id/outbound-deliveries`, and `POST /api/v1/outbound-deliveries/:id/retry`.
   - Add offline integration tests verifying Discord/Slack/Generic delivery + HMAC signature verification, transient retry backoff + dead-lettering + manual retry, SMTP invite & `email_enabled` notification delivery + encrypted payload redaction, and HR delivery log isolation.
 
-- [ ] **Slice 4: Frontend Integrations UI, Email Prefs Unlock & Compose/Env Updates**
+- [x] **Slice 4: Frontend Integrations UI, Email Prefs Unlock & Compose/Env Updates**
   - Add an **Integrations** tab inside `WorkspaceSettingsModal` (visible to `owner`/`admin`): SMTP configuration status banner, org-wide webhook CRUD (Discord / Slack / Generic with inline setup hints and one-time HMAC signing secret copy modal), **"Send Test"** button with live result feedback, and recent delivery log with status badges & **Retry** action for `dead_letter` rows.
   - Add a **Board Webhooks** section/tab inside `BoardSettingsModal` (visible to authorized board managers) with board-scoped channel CRUD, test ping, delivery log, and an explicit privacy callout on `restricted` boards.
   - Unlock `email_enabled` toggles in the **Notifications** tab of `WorkspaceSettingsModal` (showing a helpful note when SMTP is not yet configured on the server).

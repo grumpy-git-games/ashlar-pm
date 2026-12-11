@@ -20,6 +20,7 @@ import type {
   FeedbackEntry,
   FeedbackStatus,
   InitialColumnInput,
+  IntegrationsStatus,
   Item,
   ItemComment,
   ItemType,
@@ -34,6 +35,12 @@ import type {
   OrganizationMembership,
   OrgMember,
   OrgRole,
+  OutboundChannel,
+  OutboundChannelMutationResponse,
+  OutboundDelivery,
+  OutboundDeliveryStatus,
+  OutboundEventType,
+  OutboundProvider,
   Priority,
   PromoteBoardMessageResponse,
   ReleaseNotesResponse,
@@ -736,6 +743,120 @@ export const api = {
     return includeDeleted
       ? `/api/v1/attachments/${attachmentId}/download?include_deleted=true`
       : `/api/v1/attachments/${attachmentId}/download`;
+  },
+
+  // Outbound Integrations (Discord, Slack, Generic Webhooks, Optional SMTP)
+  getIntegrationsStatus(): Promise<IntegrationsStatus> {
+    return request<IntegrationsStatus>('/api/v1/integrations/status');
+  },
+  listOrgChannels(): Promise<OutboundChannel[]> {
+    return request<OutboundChannel[]>('/api/v1/outbound-channels');
+  },
+  createOrgChannel(payload: {
+    name: string;
+    provider: OutboundProvider;
+    target_url: string;
+    event_types: OutboundEventType[];
+    signing_secret?: string;
+    is_enabled?: boolean;
+  }): Promise<OutboundChannelMutationResponse> {
+    return request<OutboundChannelMutationResponse>('/api/v1/outbound-channels', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+  listBoardChannels(boardId: string): Promise<OutboundChannel[]> {
+    return request<OutboundChannel[]>(
+      `/api/v1/boards/${boardId}/outbound-channels`
+    );
+  },
+  createBoardChannel(
+    boardId: string,
+    payload: {
+      name: string;
+      provider: OutboundProvider;
+      target_url: string;
+      event_types: OutboundEventType[];
+      signing_secret?: string;
+      is_enabled?: boolean;
+    }
+  ): Promise<OutboundChannelMutationResponse> {
+    return request<OutboundChannelMutationResponse>(
+      `/api/v1/boards/${boardId}/outbound-channels`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    );
+  },
+  updateOutboundChannel(
+    channelId: string,
+    payload: {
+      name?: string;
+      target_url?: string;
+      event_types?: OutboundEventType[];
+      is_enabled?: boolean;
+      signing_secret?: string;
+      rotate_signing_secret?: boolean;
+    }
+  ): Promise<OutboundChannelMutationResponse> {
+    return request<OutboundChannelMutationResponse>(
+      `/api/v1/outbound-channels/${channelId}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(payload),
+      }
+    );
+  },
+  deleteOutboundChannel(channelId: string): Promise<void> {
+    return request<void>(`/api/v1/outbound-channels/${channelId}`, {
+      method: 'DELETE',
+    });
+  },
+  testOutboundChannel(channelId: string): Promise<OutboundDelivery> {
+    return request<OutboundDelivery>(
+      `/api/v1/outbound-channels/${channelId}/test`,
+      {
+        method: 'POST',
+      }
+    );
+  },
+  listOrgDeliveries(params?: {
+    channel_id?: string;
+    status?: OutboundDeliveryStatus;
+    limit?: number;
+  }): Promise<OutboundDelivery[]> {
+    const sp = new URLSearchParams();
+    if (params?.channel_id) sp.set('channel_id', params.channel_id);
+    if (params?.status) sp.set('status', params.status);
+    if (params?.limit !== undefined) sp.set('limit', String(params.limit));
+    const qs = sp.toString() ? `?${sp.toString()}` : '';
+    return request<OutboundDelivery[]>(`/api/v1/outbound-deliveries${qs}`);
+  },
+  listBoardDeliveries(
+    boardId: string,
+    params?: {
+      channel_id?: string;
+      status?: OutboundDeliveryStatus;
+      limit?: number;
+    }
+  ): Promise<OutboundDelivery[]> {
+    const sp = new URLSearchParams();
+    if (params?.channel_id) sp.set('channel_id', params.channel_id);
+    if (params?.status) sp.set('status', params.status);
+    if (params?.limit !== undefined) sp.set('limit', String(params.limit));
+    const qs = sp.toString() ? `?${sp.toString()}` : '';
+    return request<OutboundDelivery[]>(
+      `/api/v1/boards/${boardId}/outbound-deliveries${qs}`
+    );
+  },
+  retryOutboundDelivery(deliveryId: string): Promise<OutboundDelivery> {
+    return request<OutboundDelivery>(
+      `/api/v1/outbound-deliveries/${deliveryId}/retry`,
+      {
+        method: 'POST',
+      }
+    );
   },
 
   listFeedback(
