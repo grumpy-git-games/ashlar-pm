@@ -50,6 +50,7 @@ pub struct AppConfig {
     pub upload_dir: String,
     pub max_upload_bytes: usize,
     pub public_base_url: String,
+    pub cookie_secure: bool,
     pub allow_insecure_webhooks: bool,
     pub smtp: Option<SmtpConfig>,
 }
@@ -66,6 +67,8 @@ pub enum ConfigError {
     InvalidMaxUploadBytes(String),
     #[error("invalid PUBLIC_BASE_URL value (must start with http:// or https://): {0}")]
     InvalidPublicBaseUrl(String),
+    #[error("invalid COOKIE_SECURE value (must be true or false): {0}")]
+    InvalidCookieSecure(String),
     #[error("invalid SMTP_PORT value: {0}")]
     InvalidSmtpPort(String),
     #[error("invalid SMTP_FROM mailbox value: {0}")]
@@ -160,6 +163,18 @@ impl AppConfig {
             None => DEFAULT_PUBLIC_BASE_URL.to_string(),
         };
 
+        let cookie_secure = match lookup("COOKIE_SECURE")
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+        {
+            Some(raw) => match raw.to_ascii_lowercase().as_str() {
+                "true" => true,
+                "false" => false,
+                _ => return Err(ConfigError::InvalidCookieSecure(raw)),
+            },
+            None => public_base_url.starts_with("https://"),
+        };
+
         let allow_insecure_webhooks = lookup("ALLOW_INSECURE_WEBHOOKS")
             .map(|v| v.trim() == "true")
             .unwrap_or(false);
@@ -230,6 +245,7 @@ impl AppConfig {
             upload_dir,
             max_upload_bytes,
             public_base_url,
+            cookie_secure,
             allow_insecure_webhooks,
             smtp,
         })
@@ -295,6 +311,7 @@ mod tests {
         assert_eq!(cfg.upload_dir, DEFAULT_UPLOAD_DIR);
         assert_eq!(cfg.max_upload_bytes, DEFAULT_MAX_UPLOAD_BYTES);
         assert_eq!(cfg.public_base_url, DEFAULT_PUBLIC_BASE_URL);
+        assert!(!cfg.cookie_secure);
         assert!(!cfg.allow_insecure_webhooks);
         assert!(cfg.smtp.is_none());
     }
@@ -341,6 +358,7 @@ mod tests {
         ]))
         .expect("valid smtp config");
         assert_eq!(ok.public_base_url, "https://ashlar.example.com");
+        assert!(ok.cookie_secure);
         assert!(ok.allow_insecure_webhooks);
         let smtp = ok.smtp.expect("smtp configured");
         assert_eq!(smtp.port, 465);
@@ -389,5 +407,42 @@ mod tests {
         ]))
         .expect("valid config");
         assert!(enabled.seed_demo_data);
+    }
+
+    #[test]
+    fn resolves_and_validates_cookie_secure() {
+        let https_default = AppConfig::from_lookup(lookup_from(&[
+            ("DATABASE_URL", "postgres://user:pass@localhost:5432/db"),
+            ("SESSION_SECRET", "0123456789abcdef0123456789abcdef"),
+            ("PUBLIC_BASE_URL", "https://pm.studio.example"),
+        ]))
+        .expect("https config");
+        assert!(https_default.cookie_secure);
+
+        let explicit_false_on_https = AppConfig::from_lookup(lookup_from(&[
+            ("DATABASE_URL", "postgres://user:pass@localhost:5432/db"),
+            ("SESSION_SECRET", "0123456789abcdef0123456789abcdef"),
+            ("PUBLIC_BASE_URL", "https://pm.studio.example"),
+            ("COOKIE_SECURE", "false"),
+        ]))
+        .expect("explicit false");
+        assert!(!explicit_false_on_https.cookie_secure);
+
+        let explicit_true_on_http = AppConfig::from_lookup(lookup_from(&[
+            ("DATABASE_URL", "postgres://user:pass@localhost:5432/db"),
+            ("SESSION_SECRET", "0123456789abcdef0123456789abcdef"),
+            ("PUBLIC_BASE_URL", "http://localhost:8080"),
+            ("COOKIE_SECURE", "true"),
+        ]))
+        .expect("explicit true");
+        assert!(explicit_true_on_http.cookie_secure);
+
+        let invalid = AppConfig::from_lookup(lookup_from(&[
+            ("DATABASE_URL", "postgres://user:pass@localhost:5432/db"),
+            ("SESSION_SECRET", "0123456789abcdef0123456789abcdef"),
+            ("COOKIE_SECURE", "yes"),
+        ]))
+        .unwrap_err();
+        assert!(matches!(invalid, ConfigError::InvalidCookieSecure(_)));
     }
 }

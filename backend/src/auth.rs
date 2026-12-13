@@ -1,19 +1,21 @@
+use std::net::SocketAddr;
+
 use argon2::{
     password_hash::{rand_core::OsRng, PasswordHash, PasswordHasher, PasswordVerifier, SaltString},
     Algorithm, Argon2, Params, Version,
 };
 use axum::{
-    extract::FromRequestParts,
+    extract::{ConnectInfo, FromRequestParts},
     http::{
-        header::{COOKIE, SET_COOKIE},
+        header::{COOKIE, SET_COOKIE, USER_AGENT},
         request::Parts,
-        HeaderMap, HeaderValue,
+        Extensions, HeaderMap, HeaderValue,
     },
 };
 use chrono::{DateTime, Duration, Utc};
 use rand::RngCore;
 use sha2::{Digest, Sha256};
-use sqlx::FromRow;
+use sqlx::{FromRow, PgPool};
 use uuid::Uuid;
 
 use crate::{
@@ -23,6 +25,124 @@ use crate::{
 
 pub const SESSION_COOKIE_NAME: &str = "ashlar_session";
 pub const SESSION_TTL_DAYS: i64 = 7;
+pub const PASSWORD_RESET_TTL_HOURS: i64 = 1;
+pub const MIN_PASSWORD_CHARS: usize = 8;
+pub const MAX_PASSWORD_CHARS: usize = 128;
+pub const MAX_CLIENT_IP_CHARS: usize = 64;
+pub const MAX_USER_AGENT_CHARS: usize = 200;
+
+pub fn validate_password(password: &str) -> AppResult<()> {
+    let len = password.chars().count();
+    if !(MIN_PASSWORD_CHARS..=MAX_PASSWORD_CHARS).contains(&len) {
+        return Err(AppError::BadRequest(format!(
+            "password must be between {MIN_PASSWORD_CHARS} and {MAX_PASSWORD_CHARS} characters"
+        )));
+    }
+    Ok(())
+}
+
+pub fn generate_password_reset_token() -> String {
+    let mut bytes = [0u8; 32];
+    rand::rngs::OsRng.fill_bytes(&mut bytes);
+    hex::encode(bytes)
+}
+
+pub fn hash_password_reset_token(raw_token: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(raw_token.as_bytes());
+    hex::encode(hasher.finalize())
+}
+
+pub fn password_reset_expiry() -> DateTime<Utc> {
+    Utc::now() + Duration::hours(PASSWORD_RESET_TTL_HOURS)
+}
+
+pub fn extract_client_ip(
+    headers: &HeaderMap,
+    extensions: &Extensions,
+    trust_proxy_headers: bool,
+) -> String {
+    let raw = if trust_proxy_headers {
+        headers
+            .get("x-forwarded-for")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|xff| {
+                xff.split(',')
+                    .next()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+            })
+            .or_else(|| {
+                headers
+                    .get("x-real-ip")
+                    .and_then(|v| v.to_str().ok())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+            })
+    } else {
+        None
+    };
+
+    let candidate = raw
+        .or_else(|| {
+            extensions
+                .get::<ConnectInfo<SocketAddr>>()
+                .map(|ConnectInfo(addr)| addr.ip().to_string())
+        })
+        .unwrap_or_else(|| "local".to_string());
+
+    let sanitized: String = candidate
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(MAX_CLIENT_IP_CHARS)
+        .collect();
+    let trimmed = sanitized.trim();
+    if trimmed.is_empty() {
+        "local".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+pub fn extract_sanitized_user_agent(headers: &HeaderMap) -> Option<String> {
+    let raw = headers.get(USER_AGENT)?.to_str().ok()?;
+    let sanitized: String = raw
+        .chars()
+        .filter(|c| !c.is_control())
+        .collect::<String>()
+        .trim()
+        .chars()
+        .take(MAX_USER_AGENT_CHARS)
+        .collect();
+    if sanitized.is_empty() {
+        None
+    } else {
+        Some(sanitized)
+    }
+}
+
+/// Prunes expired sessions and expired/used password reset tokens older than 24 hours.
+pub async fn prune_expired_auth_records(db: &PgPool) -> Result<(u64, u64), sqlx::Error> {
+    let sessions_deleted = sqlx::query("DELETE FROM sessions WHERE expires_at <= now()")
+        .execute(db)
+        .await?
+        .rows_affected();
+
+    let reset_tokens_deleted = sqlx::query(
+        r#"
+        DELETE FROM password_reset_tokens
+        WHERE expires_at <= now() - interval '24 hours'
+           OR (used_at IS NOT NULL AND used_at <= now() - interval '24 hours')
+        "#,
+    )
+    .execute(db)
+    .await?
+    .rows_affected();
+
+    Ok((sessions_deleted, reset_tokens_deleted))
+}
 
 #[derive(Debug, Clone)]
 pub struct AuthUser {
@@ -236,17 +356,24 @@ pub fn session_expiry() -> DateTime<Utc> {
     Utc::now() + Duration::days(SESSION_TTL_DAYS)
 }
 
-pub fn build_session_cookie(raw_token: &str) -> AppResult<HeaderValue> {
+pub fn build_session_cookie(raw_token: &str, secure: bool) -> AppResult<HeaderValue> {
     let max_age = SESSION_TTL_DAYS * 24 * 60 * 60;
+    let secure_attr = if secure { "; Secure" } else { "" };
     let value = format!(
-        "{SESSION_COOKIE_NAME}={raw_token}; Path=/; HttpOnly; SameSite=Lax; Max-Age={max_age}"
+        "{SESSION_COOKIE_NAME}={raw_token}; Path=/; HttpOnly; SameSite=Lax; Max-Age={max_age}{secure_attr}"
     );
     HeaderValue::from_str(&value)
         .map_err(|e| AppError::Internal(format!("failed to build session cookie: {e}")))
 }
 
-pub fn build_clear_session_cookie() -> HeaderValue {
-    HeaderValue::from_static("ashlar_session=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0")
+pub fn build_clear_session_cookie(secure: bool) -> HeaderValue {
+    if secure {
+        HeaderValue::from_static(
+            "ashlar_session=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0; Secure",
+        )
+    } else {
+        HeaderValue::from_static("ashlar_session=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0")
+    }
 }
 
 pub fn attach_cookie(headers: &mut HeaderMap, cookie: HeaderValue) {
@@ -307,6 +434,19 @@ impl FromRequestParts<AppState> for AuthUser {
         .fetch_optional(&state.db)
         .await?
         .ok_or_else(|| AppError::Unauthorized("invalid or expired session".to_string()))?;
+
+        // Throttled activity heartbeat (at most once every 5 minutes per session)
+        sqlx::query(
+            r#"
+            UPDATE sessions
+            SET last_seen_at = now()
+            WHERE token_hash = $1
+              AND last_seen_at < now() - interval '5 minutes'
+            "#,
+        )
+        .bind(&token_hash)
+        .execute(&state.db)
+        .await?;
 
         Ok(AuthUser {
             user_id: row.user_id,

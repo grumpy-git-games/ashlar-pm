@@ -142,6 +142,7 @@ export function BoardSettingsModal({
   const [hasMoreAudit, setHasMoreAudit] = useState(false);
   const [loadingAudit, setLoadingAudit] = useState(false);
   const [loadingMoreAudit, setLoadingMoreAudit] = useState(false);
+  const [exportIncludeArchived, setExportIncludeArchived] = useState(false);
 
   const itemTitleById = useMemo(
     () => new Map(boardItems.map((i) => [i.id, i.title])),
@@ -799,6 +800,31 @@ export function BoardSettingsModal({
                   className={`h-3.5 w-3.5 ${loadingAudit ? 'animate-spin' : ''}`}
                 />
               </button>
+
+              <div className="flex items-center gap-1.5">
+                <a
+                  href={api.boardCommunicationAuditExportUrl(board.id, 'csv', {
+                    entity_type: auditFilter === 'all' ? undefined : auditFilter,
+                    actor_user_id: auditActorId || undefined,
+                  })}
+                  download
+                  className="inline-flex items-center gap-1 rounded-md border border-slate-300 dark:border-slate-600 bg-white dark:bg-[#1E242B] px-2 py-1 text-[11px] font-medium text-slate-700 dark:text-slate-200 hover:border-[#C59B27] hover:text-[#8c6b12] dark:hover:text-[#D4AF37]"
+                >
+                  <Download className="h-3 w-3" />
+                  Export CSV
+                </a>
+                <a
+                  href={api.boardCommunicationAuditExportUrl(board.id, 'json', {
+                    entity_type: auditFilter === 'all' ? undefined : auditFilter,
+                    actor_user_id: auditActorId || undefined,
+                  })}
+                  download
+                  className="inline-flex items-center gap-1 rounded-md border border-slate-300 dark:border-slate-600 bg-white dark:bg-[#1E242B] px-2 py-1 text-[11px] font-medium text-slate-700 dark:text-slate-200 hover:border-[#C59B27] hover:text-[#8c6b12] dark:hover:text-[#D4AF37]"
+                >
+                  <Download className="h-3 w-3" />
+                  Export JSON
+                </a>
+              </div>
             </div>
 
             {loadingAudit ? (
@@ -1743,6 +1769,48 @@ export function BoardSettingsModal({
                 </div>
               </div>
             )}
+
+            {/* Board Data Export (CSV / JSON) */}
+            <div className="border-t border-slate-200 dark:border-slate-700 pt-5 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-700 dark:text-slate-200 flex items-center gap-1.5">
+                    <Download className="h-3.5 w-3.5 text-[#C59B27] dark:text-[#D4AF37]" />
+                    Export Board Data
+                  </h3>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                    Download this board&apos;s cards and metadata as formula-safe CSV or structured JSON.
+                  </p>
+                </div>
+                <div className="flex items-center gap-2">
+                  <a
+                    href={api.boardExportUrl(board.id, 'csv', exportIncludeArchived)}
+                    download
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-[#1E242B] px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 hover:border-[#C59B27] hover:text-[#8c6b12] dark:hover:text-[#D4AF37] transition-colors"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    Export CSV
+                  </a>
+                  <a
+                    href={api.boardExportUrl(board.id, 'json', exportIncludeArchived)}
+                    download
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-[#1E242B] px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 hover:border-[#C59B27] hover:text-[#8c6b12] dark:hover:text-[#D4AF37] transition-colors"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    Export JSON
+                  </a>
+                </div>
+              </div>
+              <label className="inline-flex items-center gap-2 text-xs text-slate-600 dark:text-slate-300">
+                <input
+                  type="checkbox"
+                  checked={exportIncludeArchived}
+                  onChange={(e) => setExportIncludeArchived(e.target.checked)}
+                  className="rounded border-slate-300 text-[#C59B27] focus:ring-[#C59B27]"
+                />
+                Include archived cards in export
+              </label>
+            </div>
           </>
         )}
       </div>

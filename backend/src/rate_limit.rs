@@ -7,6 +7,16 @@ use std::{
 pub const DEFAULT_INTAKE_MAX_REQUESTS: usize = 30;
 pub const DEFAULT_INTAKE_WINDOW_SECS: u64 = 60;
 
+pub const DEFAULT_LOGIN_IP_MAX_REQUESTS: usize = 15;
+pub const DEFAULT_LOGIN_EMAIL_MAX_REQUESTS: usize = 10;
+pub const DEFAULT_REGISTER_IP_MAX_REQUESTS: usize = 10;
+pub const DEFAULT_AUTH_SHORT_WINDOW_SECS: u64 = 300;
+
+pub const DEFAULT_FORGOT_PASSWORD_IP_MAX_REQUESTS: usize = 5;
+pub const DEFAULT_FORGOT_PASSWORD_EMAIL_MAX_REQUESTS: usize = 5;
+pub const DEFAULT_RESET_PASSWORD_IP_MAX_REQUESTS: usize = 10;
+pub const DEFAULT_AUTH_LONG_WINDOW_SECS: u64 = 900;
+
 #[derive(Clone, Debug)]
 pub struct IntakeRateLimiter {
     max_requests: usize,
@@ -71,6 +81,40 @@ impl IntakeRateLimiter {
 
         queue.push_back(now);
         true
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct AuthRateLimiters {
+    pub login_ip: IntakeRateLimiter,
+    pub login_email: IntakeRateLimiter,
+    pub register_ip: IntakeRateLimiter,
+    pub forgot_password_ip: IntakeRateLimiter,
+    pub forgot_password_email: IntakeRateLimiter,
+    pub reset_password_ip: IntakeRateLimiter,
+}
+
+impl Default for AuthRateLimiters {
+    fn default() -> Self {
+        let short_window = Duration::from_secs(DEFAULT_AUTH_SHORT_WINDOW_SECS);
+        let long_window = Duration::from_secs(DEFAULT_AUTH_LONG_WINDOW_SECS);
+        Self {
+            login_ip: IntakeRateLimiter::new(DEFAULT_LOGIN_IP_MAX_REQUESTS, short_window),
+            login_email: IntakeRateLimiter::new(DEFAULT_LOGIN_EMAIL_MAX_REQUESTS, short_window),
+            register_ip: IntakeRateLimiter::new(DEFAULT_REGISTER_IP_MAX_REQUESTS, short_window),
+            forgot_password_ip: IntakeRateLimiter::new(
+                DEFAULT_FORGOT_PASSWORD_IP_MAX_REQUESTS,
+                long_window,
+            ),
+            forgot_password_email: IntakeRateLimiter::new(
+                DEFAULT_FORGOT_PASSWORD_EMAIL_MAX_REQUESTS,
+                long_window,
+            ),
+            reset_password_ip: IntakeRateLimiter::new(
+                DEFAULT_RESET_PASSWORD_IP_MAX_REQUESTS,
+                long_window,
+            ),
+        }
     }
 }
 

@@ -1,5 +1,6 @@
 import type {
   AccentColor,
+  ActiveSessionSummary,
   AttachmentRecord,
   AuthResponse,
   Board,
@@ -11,6 +12,7 @@ import type {
   BoardStateResponse,
   BoardVisibility,
   BurndownResponse,
+  ChangePasswordResponse,
   Column,
   CommunicationAuditResponse,
   CreateCustomFieldInput,
@@ -19,6 +21,7 @@ import type {
   DemoResetResponse,
   FeedbackEntry,
   FeedbackStatus,
+  ForgotPasswordResponse,
   InitialColumnInput,
   IntegrationsStatus,
   Item,
@@ -41,15 +44,19 @@ import type {
   OutboundDeliveryStatus,
   OutboundEventType,
   OutboundProvider,
+  PasswordResetLinkResponse,
   Priority,
   PromoteBoardMessageResponse,
   ReleaseNotesResponse,
+  ResetPasswordResponse,
+  RevokeOtherSessionsResponse,
   Severity,
   Sprint,
   SprintStatus,
   SubtasksResponse,
   TeamTriageItem,
   TeamWithMembers,
+  UserSummary,
 } from './types';
 
 export class ApiError extends Error {
@@ -153,6 +160,51 @@ export const api = {
   logout(): Promise<void> {
     return request<void>('/api/v1/auth/logout', { method: 'POST' });
   },
+  updateProfile(displayName: string): Promise<UserSummary> {
+    return request<UserSummary>('/api/v1/auth/profile', {
+      method: 'PATCH',
+      body: JSON.stringify({ display_name: displayName }),
+    });
+  },
+  changePassword(payload: {
+    current_password: string;
+    new_password: string;
+    revoke_other_sessions?: boolean;
+  }): Promise<ChangePasswordResponse> {
+    return request<ChangePasswordResponse>('/api/v1/auth/change-password', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+  forgotPassword(email: string): Promise<ForgotPasswordResponse> {
+    return request<ForgotPasswordResponse>('/api/v1/auth/forgot-password', {
+      method: 'POST',
+      body: JSON.stringify({ email }),
+    });
+  },
+  resetPassword(payload: {
+    token: string;
+    new_password: string;
+  }): Promise<ResetPasswordResponse> {
+    return request<ResetPasswordResponse>('/api/v1/auth/reset-password', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+  listSessions(): Promise<ActiveSessionSummary[]> {
+    return request<ActiveSessionSummary[]>('/api/v1/auth/sessions');
+  },
+  revokeSession(sessionId: string): Promise<void> {
+    return request<void>(`/api/v1/auth/sessions/${sessionId}`, {
+      method: 'DELETE',
+    });
+  },
+  revokeOtherSessions(): Promise<RevokeOtherSessionsResponse> {
+    return request<RevokeOtherSessionsResponse>(
+      '/api/v1/auth/sessions/revoke-others',
+      { method: 'POST' }
+    );
+  },
   switchOrg(organizationId: string): Promise<AuthResponse> {
     return request<AuthResponse>('/api/v1/auth/switch-org', {
       method: 'POST',
@@ -181,6 +233,14 @@ export const api = {
       method: 'PATCH',
       body: JSON.stringify({ role }),
     });
+  },
+  createMemberPasswordResetLink(
+    userId: string
+  ): Promise<PasswordResetLinkResponse> {
+    return request<PasswordResetLinkResponse>(
+      `/api/v1/org/members/${userId}/password-reset-link`,
+      { method: 'POST' }
+    );
   },
   removeOrgMember(userId: string): Promise<void> {
     return request<void>(`/api/v1/org/members/${userId}`, {
@@ -991,5 +1051,31 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ user_id: userId }),
     });
+  },
+
+  boardExportUrl(
+    boardId: string,
+    format: 'csv' | 'json',
+    includeArchived = false
+  ): string {
+    const params = new URLSearchParams({ format });
+    if (includeArchived) {
+      params.set('include_archived', 'true');
+    }
+    return `/api/v1/boards/${boardId}/export?${params.toString()}`;
+  },
+  boardCommunicationAuditExportUrl(
+    boardId: string,
+    format: 'csv' | 'json',
+    filters?: { entity_type?: string; actor_user_id?: string }
+  ): string {
+    const params = new URLSearchParams({ format });
+    if (filters?.entity_type) {
+      params.set('entity_type', filters.entity_type);
+    }
+    if (filters?.actor_user_id) {
+      params.set('actor_user_id', filters.actor_user_id);
+    }
+    return `/api/v1/boards/${boardId}/communication-audit/export?${params.toString()}`;
   },
 };
