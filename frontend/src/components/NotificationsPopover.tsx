@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Bell, CheckCheck, Settings } from 'lucide-react';
+import { Bell, CheckCheck, RefreshCw, Settings } from 'lucide-react';
 import type { NotificationEventType, NotificationRecord } from '../types';
 
 interface NotificationsPopoverProps {
@@ -7,6 +7,7 @@ interface NotificationsPopoverProps {
   unreadCount: number;
   onMarkRead: (notificationId: string) => Promise<void>;
   onMarkAllRead: () => Promise<void>;
+  onRefresh?: () => Promise<void>;
   onNavigateNotification: (notification: NotificationRecord) => void;
   onOpenPreferences: () => void;
 }
@@ -33,11 +34,23 @@ export function NotificationsPopover({
   unreadCount,
   onMarkRead,
   onMarkAllRead,
+  onRefresh,
   onNavigateNotification,
   onOpenPreferences,
 }: NotificationsPopoverProps) {
   const [open, setOpen] = useState(false);
   const [markingAll, setMarkingAll] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
+
+  async function handleRefresh() {
+    if (!onRefresh) return;
+    setRefreshing(true);
+    try {
+      await onRefresh();
+    } finally {
+      setRefreshing(false);
+    }
+  }
 
   async function handleMarkAll() {
     setMarkingAll(true);
@@ -82,6 +95,20 @@ export function NotificationsPopover({
               </div>
 
               <div className="flex items-center gap-1.5">
+                {onRefresh && (
+                  <button
+                    type="button"
+                    disabled={refreshing}
+                    onClick={() => void handleRefresh()}
+                    aria-label="Refresh notifications"
+                    title="Refresh notifications"
+                    className="rounded-md p-1 text-slate-500 hover:bg-slate-100 hover:text-slate-800 dark:text-slate-400 dark:hover:bg-[#1E242B] dark:hover:text-slate-100 disabled:opacity-50"
+                  >
+                    <RefreshCw
+                      className={`h-3.5 w-3.5 ${refreshing ? 'animate-spin' : ''}`}
+                    />
+                  </button>
+                )}
                 {unreadCount > 0 && (
                   <button
                     type="button"

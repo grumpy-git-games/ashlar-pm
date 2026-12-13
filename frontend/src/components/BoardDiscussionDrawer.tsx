@@ -45,6 +45,7 @@ interface BoardDiscussionDrawerProps {
   teams: TeamWithMembers[];
   currentUserId: string;
   currentUserRole: OrgRole;
+  focusMessageId?: string | null;
   onClose: () => void;
   onOpenItem: (item: Item) => void;
   onMutated: () => Promise<void>;
@@ -61,6 +62,7 @@ export function BoardDiscussionDrawer({
   teams,
   currentUserId,
   currentUserRole,
+  focusMessageId,
   onClose,
   onOpenItem,
   onMutated,
@@ -82,6 +84,15 @@ export function BoardDiscussionDrawer({
   const [replyingToId, setReplyingToId] = useState<string | null>(null);
   const [replyBody, setReplyBody] = useState('');
   const [postingReply, setPostingReply] = useState(false);
+
+  // Scroll to and highlight focused deep-linked message
+  useEffect(() => {
+    if (!open || !focusMessageId || loading) return;
+    const el = document.getElementById(`board-msg-${focusMessageId}`);
+    if (el) {
+      el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+  }, [open, focusMessageId, loading, threads]);
 
   // Edit state
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -549,13 +560,17 @@ export function BoardDiscussionDrawer({
                 ? itemsById.get(thread.promoted_item_id) ?? null
                 : null;
 
+              const isFocusedThread = focusMessageId === thread.id;
               return (
                 <article
                   key={thread.id}
-                  className={`rounded-xl border bg-white dark:bg-[#2A323D] p-4 shadow-sm space-y-3 ${
-                    thread.is_pinned
-                      ? 'border-[#C59B27]/60 dark:border-[#D4AF37]/50'
-                      : 'border-slate-200 dark:border-slate-700/80'
+                  id={`board-msg-${thread.id}`}
+                  className={`rounded-xl border bg-white dark:bg-[#2A323D] p-4 shadow-sm space-y-3 transition-shadow ${
+                    isFocusedThread
+                      ? 'border-[#C59B27] dark:border-[#D4AF37] ring-2 ring-[#C59B27]/40 dark:ring-[#D4AF37]/40'
+                      : thread.is_pinned
+                        ? 'border-[#C59B27]/60 dark:border-[#D4AF37]/50'
+                        : 'border-slate-200 dark:border-slate-700/80'
                   }`}
                 >
                   {/* Top-level message header */}
@@ -753,7 +768,12 @@ export function BoardDiscussionDrawer({
                         return (
                           <div
                             key={rep.id}
-                            className="rounded-lg border border-slate-200/80 dark:border-slate-700/70 bg-[#F8F9FA] dark:bg-[#1E242B] px-3 py-2 space-y-1.5"
+                            id={`board-msg-${rep.id}`}
+                            className={`rounded-lg border px-3 py-2 space-y-1.5 ${
+                              focusMessageId === rep.id
+                                ? 'border-[#C59B27] dark:border-[#D4AF37] ring-2 ring-[#C59B27]/35 bg-[#C59B27]/5 dark:bg-[#D4AF37]/10'
+                                : 'border-slate-200/80 dark:border-slate-700/70 bg-[#F8F9FA] dark:bg-[#1E242B]'
+                            }`}
                           >
                             <div className="flex items-center justify-between gap-2">
                               <div className="flex items-center gap-1.5 min-w-0">

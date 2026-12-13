@@ -67,6 +67,7 @@ interface TopBarProps {
   onOpenWorkspaceSettings: (tab?: WorkspaceTab) => void;
   onMarkNotificationRead: (id: string) => Promise<void>;
   onMarkAllNotificationsRead: () => Promise<void>;
+  onRefreshNotifications?: () => Promise<void>;
   onNavigateNotification: (notification: NotificationRecord) => void;
   theme: ThemePreference;
   onChangeTheme: (pref: ThemePreference) => void;
@@ -95,6 +96,7 @@ export function TopBar({
   onOpenWorkspaceSettings,
   onMarkNotificationRead,
   onMarkAllNotificationsRead,
+  onRefreshNotifications,
   onNavigateNotification,
   theme,
   onChangeTheme,
@@ -400,6 +402,7 @@ export function TopBar({
             unreadCount={unreadNotifications}
             onMarkRead={onMarkNotificationRead}
             onMarkAllRead={onMarkAllNotificationsRead}
+            onRefresh={onRefreshNotifications}
             onNavigateNotification={onNavigateNotification}
             onOpenPreferences={() => onOpenWorkspaceSettings('notifications')}
           />
