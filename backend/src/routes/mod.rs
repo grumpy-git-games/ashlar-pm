@@ -16,5 +16,6 @@ pub mod items;
 pub mod notifications;
 pub mod orgs;
 pub mod outbound;
+pub mod search;
 pub mod sprints;
 pub mod teams;

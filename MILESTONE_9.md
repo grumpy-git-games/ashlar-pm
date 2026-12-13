@@ -2,7 +2,7 @@
 
 Ensure `main` includes the M8 v1.0 hardening fixes (`c4165e1`), then create branch `feat/milestone-9` and execute these slices sequentially. Run all verification checks in `AGENTS.md` (`cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`, and `npm run typecheck && npm run build`) before each commit.
 
-- [ ] **Slice 1: Search & My Work Indexes (`0009_milestone_9.sql`) + Confidentiality-Safe Global Search API**
+- [x] **Slice 1: Search & My Work Indexes (`0009_milestone_9.sql`) + Confidentiality-Safe Global Search API**
   - Add SQLx migration `0009_milestone_9.sql` adding GIN full-text search indexes on `items`, `item_comments` (`WHERE deleted_at IS NULL`), and `board_messages` (`WHERE deleted_at IS NULL`), plus partial indexes for cross-board assignee and due-date queries.
   - Implement `GET /api/v1/search` (`q`, `scope`, `board_id`, `include_archived`, `limit`) combining PostgreSQL `websearch_to_tsquery` ranking with properly escaped `ILIKE` prefix fallback, strict `organization_id` + confidential-board visibility filtering (matching `ensure_board_access`), and strict exclusion of soft-deleted comments/messages.
   - Add unit tests for `LIKE` wildcard escaping & snippet truncation, and integration tests proving full-text + prefix hits across cards/comments/notes, tenant isolation, exclusion of soft-deleted comments/notes, and zero leakage of confidential HR board content to non-HR admins.
