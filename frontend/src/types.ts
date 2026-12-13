@@ -5,6 +5,7 @@ export type FeedbackStatus = 'untriaged' | 'linked' | 'dismissed';
 export type SprintStatus = 'planned' | 'active' | 'completed';
 export type OrgRole = 'owner' | 'admin' | 'member';
 export type BoardVisibility = 'org' | 'restricted';
+export type BoardViewMode = 'kanban' | 'table' | 'calendar';
 export type CustomFieldType = 'text' | 'number' | 'date' | 'select' | 'checkbox';
 export type AccentColor =
   | 'slate'
@@ -571,4 +572,91 @@ export interface ResetPasswordResponse {
 export interface PasswordResetLinkResponse {
   reset_path: string;
   expires_at: string;
+}
+
+export type SearchScope = 'all' | 'items' | 'comments' | 'messages';
+
+export interface SearchItemHit {
+  id: string;
+  board_id: string;
+  board_name: string;
+  board_visibility: BoardVisibility;
+  column_id: string;
+  column_name: string;
+  is_done_column: boolean;
+  item_type: ItemType;
+  title: string;
+  priority: Priority;
+  due_date: string | null;
+  assignee_display_name: string | null;
+  archived_at: string | null;
+  snippet: string;
+  updated_at: string;
+}
+
+export interface SearchCommentHit {
+  id: string;
+  item_id: string;
+  item_title: string;
+  board_id: string;
+  board_name: string;
+  author_display_name: string | null;
+  snippet: string;
+  created_at: string;
+}
+
+export interface SearchMessageHit {
+  id: string;
+  parent_message_id: string | null;
+  board_id: string;
+  board_name: string;
+  title: string | null;
+  author_display_name: string | null;
+  is_pinned: boolean;
+  snippet: string;
+  created_at: string;
+}
+
+export interface SearchResponse {
+  query: string;
+  items: SearchItemHit[];
+  comments: SearchCommentHit[];
+  messages: SearchMessageHit[];
+  total_hits: number;
+}
+
+export interface MyWorkItem {
+  id: string;
+  board_id: string;
+  board_name: string;
+  board_visibility: BoardVisibility;
+  column_id: string;
+  column_name: string;
+  is_done_column: boolean;
+  sprint_id: string | null;
+  sprint_name: string | null;
+  item_type: ItemType;
+  title: string;
+  priority: Priority;
+  due_date: string | null;
+  assignee_team_id: string | null;
+  assignee_team_name: string | null;
+  subtask_total: number;
+  subtask_done: number;
+  updated_at: string;
+}
+
+export interface MyWorkSummary {
+  assigned_open: number;
+  overdue_count: number;
+  due_soon_count: number;
+  watching_open: number;
+  team_triage_count: number;
+}
+
+export interface MyWorkResponse {
+  assigned_to_me: MyWorkItem[];
+  watching: MyWorkItem[];
+  team_triage_count: number;
+  summary: MyWorkSummary;
 }

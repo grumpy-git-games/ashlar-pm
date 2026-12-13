@@ -9,17 +9,25 @@ import {
   EMPTY_FILTERS,
   type BoardFilters,
 } from './components/BoardFilterBar';
+import { BoardCalendarView } from './components/BoardCalendarView';
 import { BoardDiscussionDrawer } from './components/BoardDiscussionDrawer';
 import { BoardHeader } from './components/BoardHeader';
 import { BoardSettingsModal } from './components/BoardSettingsModal';
+import { BoardTableView } from './components/BoardTableView';
 import { BoardView } from './components/BoardView';
 import { DemoBanner } from './components/DemoBanner';
-import { ItemModal, type ItemFormValues } from './components/ItemModal';
+import { GlobalSearchModal } from './components/GlobalSearchModal';
+import {
+  ItemModal,
+  type ItemFormValues,
+  type ItemModalTab,
+} from './components/ItemModal';
 import {
   hasOpenOverlay,
   ModalCloseButton,
   ModalShell,
 } from './components/ModalShell';
+import { MyWorkView } from './components/MyWorkView';
 import { ReleaseNotesModal } from './components/ReleaseNotesModal';
 import { SprintManagerModal } from './components/SprintManagerModal';
 import { TeamTriageDrawer } from './components/TeamTriageDrawer';
@@ -37,12 +45,17 @@ import type {
   Board,
   BoardCategory,
   BoardStateResponse,
+  BoardViewMode,
   BurndownResponse,
   Item,
+  MyWorkSummary,
   NotificationRecord,
   OrganizationItemType,
   OrganizationMembership,
   OrgMember,
+  SearchCommentHit,
+  SearchItemHit,
+  SearchMessageHit,
   Sprint,
   TeamWithMembers,
 } from './types';
@@ -54,6 +67,7 @@ interface DeepLinkTarget {
   boardId: string | null;
   itemId: string | null;
   discussion: string | null;
+  view: BoardViewMode | 'my-work' | null;
 }
 
 function applyOptimisticMove(
@@ -109,7 +123,15 @@ function readDeepLinkFromUrl(): DeepLinkTarget {
   const boardId = params.get('board')?.trim() || null;
   const itemId = params.get('item')?.trim() || null;
   const discussion = params.get('discussion')?.trim() || null;
-  return { boardId, itemId, discussion };
+  const rawView = params.get('view')?.trim().toLowerCase() || '';
+  const view: BoardViewMode | 'my-work' | null =
+    rawView === 'table' ||
+    rawView === 'calendar' ||
+    rawView === 'kanban' ||
+    rawView === 'my-work'
+      ? rawView
+      : null;
+  return { boardId, itemId, discussion, view };
 }
 
 function clearInviteQueryParam() {
@@ -131,7 +153,7 @@ function clearResetQueryParam() {
 function clearWorkspaceQueryParams() {
   const url = new URL(window.location.href);
   let changed = false;
-  for (const key of ['board', 'item', 'discussion']) {
+  for (const key of ['board', 'item', 'discussion', 'view']) {
     if (url.searchParams.has(key)) {
       url.searchParams.delete(key);
       changed = true;
@@ -151,6 +173,7 @@ export default function App() {
   );
   const lastNotifRefreshRef = useRef<number>(0);
   const moveSeqRef = useRef<number>(0);
+  const myWorkSummarySeqRef = useRef<number>(0);
   const [createBoardOpenSignal, setCreateBoardOpenSignal] = useState(0);
 
   const [inviteToken, setInviteToken] = useState<string | null>(() =>
@@ -188,6 +211,18 @@ export default function App() {
   const [selectedSprintId, setSelectedSprintId] = useState<string>('');
   const [burndown, setBurndown] = useState<BurndownResponse | null>(null);
   const [showBurndown, setShowBurndown] = useState(false);
+  const [boardView, setBoardView] = useState<BoardViewMode>(() => {
+    const initial = pendingDeepLinkRef.current?.view;
+    return initial === 'table' || initial === 'calendar' ? initial : 'kanban';
+  });
+  const [myWorkOpen, setMyWorkOpen] = useState<boolean>(
+    () => pendingDeepLinkRef.current?.view === 'my-work'
+  );
+  const [myWorkSummary, setMyWorkSummary] = useState<MyWorkSummary | null>(
+    null
+  );
+  const [myWorkRefreshTrigger, setMyWorkRefreshTrigger] = useState(0);
+  const [globalSearchOpen, setGlobalSearchOpen] = useState(false);
   const [filters, setFilters] = useState<BoardFilters>(EMPTY_FILTERS);
   const [error, setError] = useState<string | null>(null);
 
@@ -195,6 +230,12 @@ export default function App() {
   const [modalColumnId, setModalColumnId] = useState<string | undefined>(
     undefined
   );
+  const [modalInitialDueDate, setModalInitialDueDate] = useState<
+    string | undefined
+  >(undefined);
+  const [modalInitialTab, setModalInitialTab] = useState<
+    ItemModalTab | undefined
+  >(undefined);
   const [editingItem, setEditingItem] = useState<Item | null>(null);
   const [triageOpen, setTriageOpen] = useState(false);
   const [teamTriageOpen, setTeamTriageOpen] = useState(false);
@@ -235,6 +276,18 @@ export default function App() {
     }
   }, []);
 
+  const refreshMyWorkSummary = useCallback(async () => {
+    const seq = ++myWorkSummarySeqRef.current;
+    try {
+      const res = await api.getMyWork({ include_done: false, due_days: 14 });
+      if (myWorkSummarySeqRef.current === seq) {
+        setMyWorkSummary(res.summary);
+      }
+    } catch {
+      // Non-blocking badge refresh
+    }
+  }, []);
+
   const loadOrgContext = useCallback(async () => {
     const [orgList, memberList, teamList, catList, typeList, notifRes] =
       await Promise.all([
@@ -253,7 +306,8 @@ export default function App() {
     setNotifications(notifRes.notifications);
     setUnreadNotifications(notifRes.unread_count);
     lastNotifRefreshRef.current = Date.now();
-  }, []);
+    void refreshMyWorkSummary();
+  }, [refreshMyWorkSummary]);
 
   const loadBurndownForSprint = useCallback(async (sprintId: string | null) => {
     if (!sprintId) {
@@ -333,6 +387,7 @@ export default function App() {
       loadBurndownForSprint(chartSprintId),
       loadOrgContext(),
     ]);
+    setMyWorkRefreshTrigger((n) => n + 1);
   }, [
     activeBoardId,
     filters.includeArchived,
@@ -345,7 +400,8 @@ export default function App() {
     async (
       targetBoardId: string,
       targetItemId: string,
-      currentState: BoardStateResponse | null
+      currentState: BoardStateResponse | null,
+      initialTab?: ItemModalTab
     ): Promise<boolean> => {
       let found = currentState?.items.find((i) => i.id === targetItemId);
       if (!found) {
@@ -365,6 +421,8 @@ export default function App() {
       if (found) {
         setEditingItem(found);
         setModalColumnId(found.column_id);
+        setModalInitialDueDate(undefined);
+        setModalInitialTab(initialTab);
         setItemModalOpen(true);
         return true;
       }
@@ -409,6 +467,7 @@ export default function App() {
       setUnreadNotifications(notifRes.unread_count);
       lastNotifRefreshRef.current = Date.now();
       setWorkspaceLoadFailed(false);
+      void refreshMyWorkSummary();
 
       const selected =
         (preferredBoardId && list.find((b) => b.id === preferredBoardId)?.id) ||
@@ -438,7 +497,7 @@ export default function App() {
       }
       return { boards: list, activeBoardId: selected, boardState: loadedState };
     },
-    [loadBoardData]
+    [loadBoardData, refreshMyWorkSummary]
   );
 
   const consumePendingDeepLink = useCallback(
@@ -549,13 +608,20 @@ export default function App() {
     if (inviteToken) {
       params.set('invite', inviteToken);
     }
-    if (activeBoardId) {
-      params.set('board', activeBoardId);
-    }
-    if (itemModalOpen && editingItem) {
-      params.set('item', editingItem.id);
-    } else if (discussionOpen) {
-      params.set('discussion', focusDiscussionMessageId ?? '1');
+    if (myWorkOpen) {
+      params.set('view', 'my-work');
+    } else {
+      if (activeBoardId) {
+        params.set('board', activeBoardId);
+      }
+      if (boardView !== 'kanban') {
+        params.set('view', boardView);
+      }
+      if (itemModalOpen && editingItem) {
+        params.set('item', editingItem.id);
+      } else if (discussionOpen) {
+        params.set('discussion', focusDiscussionMessageId ?? '1');
+      }
     }
     const nextSearch = params.toString() ? `?${params.toString()}` : '';
     const nextUrl = `${url.pathname}${nextSearch}`;
@@ -567,7 +633,9 @@ export default function App() {
     auth,
     urlSyncReady,
     inviteToken,
+    myWorkOpen,
     activeBoardId,
+    boardView,
     itemModalOpen,
     editingItem,
     discussionOpen,
@@ -592,15 +660,34 @@ export default function App() {
     };
   }, [auth, refreshNotifications]);
 
+  // Global Cmd/Ctrl+K shortcut for Global Search (respects active overlays)
+  useEffect(() => {
+    if (!auth) return;
+    const onCmdK = (e: KeyboardEvent) => {
+      if (
+        (e.metaKey || e.ctrlKey) &&
+        !e.altKey &&
+        e.key.toLowerCase() === 'k'
+      ) {
+        if (hasOpenOverlay()) return;
+        e.preventDefault();
+        setGlobalSearchOpen(true);
+      }
+    };
+    window.addEventListener('keydown', onCmdK);
+    return () => window.removeEventListener('keydown', onCmdK);
+  }, [auth]);
+
   // Keyboard shortcuts: 'N' for New Card, '/' to focus Board Filter search
   useEffect(() => {
-    if (!auth || !boardState) return;
+    if (!auth || !boardState || myWorkOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (
         e.metaKey ||
         e.ctrlKey ||
         e.altKey ||
         hasOpenOverlay() ||
+        globalSearchOpen ||
         itemModalOpen ||
         triageOpen ||
         teamTriageOpen ||
@@ -631,6 +718,8 @@ export default function App() {
       if (e.key.toLowerCase() === 'n') {
         e.preventDefault();
         setEditingItem(null);
+        setModalInitialDueDate(undefined);
+        setModalInitialTab(undefined);
         setModalColumnId(boardState.columns[0]?.id);
         setItemModalOpen(true);
       }
@@ -640,6 +729,8 @@ export default function App() {
   }, [
     auth,
     boardState,
+    myWorkOpen,
+    globalSearchOpen,
     itemModalOpen,
     triageOpen,
     teamTriageOpen,
@@ -872,7 +963,13 @@ export default function App() {
     setSprints([]);
     setBurndown(null);
     setShowBurndown(false);
+    setBoardView('kanban');
+    setMyWorkOpen(false);
+    setMyWorkSummary(null);
+    setGlobalSearchOpen(false);
     setItemModalOpen(false);
+    setModalInitialDueDate(undefined);
+    setModalInitialTab(undefined);
     setEditingItem(null);
     setTriageOpen(false);
     setTeamTriageOpen(false);
@@ -887,6 +984,9 @@ export default function App() {
 
   async function handleSwitchOrg(orgId: string) {
     moveSeqRef.current += 1;
+    myWorkSummarySeqRef.current += 1;
+    setGlobalSearchOpen(false);
+    setMyWorkSummary(null);
     setError(null);
     try {
       const switched = await api.switchOrg(orgId);
@@ -904,9 +1004,13 @@ export default function App() {
 
   async function handleSwitchDemoUser(userId: string) {
     moveSeqRef.current += 1;
+    myWorkSummarySeqRef.current += 1;
     setSwitchingDemoUser(true);
     setError(null);
+    setGlobalSearchOpen(false);
+    setMyWorkSummary(null);
     setItemModalOpen(false);
+    setModalInitialTab(undefined);
     setEditingItem(null);
     setBoardSettingsOpen(false);
     setWorkspaceSettingsOpen(false);
@@ -941,6 +1045,7 @@ export default function App() {
         undefined,
         auth ? { userId: auth.user.id, role: auth.role } : undefined
       );
+      setMyWorkRefreshTrigger((n) => n + 1);
       pushToast({
         title: 'Demo workspace reset',
         tone: 'success',
@@ -959,6 +1064,7 @@ export default function App() {
   ): Promise<BoardStateResponse | null> {
     moveSeqRef.current += 1;
     setError(null);
+    setMyWorkOpen(false);
     setShowBurndown(false);
     setFocusDiscussionMessageId(null);
     const keepFocus = auth?.role === 'member' && userTeamIds.size > 0;
@@ -1009,6 +1115,7 @@ export default function App() {
 
   async function handleCreateBoard(payload: CreateBoardInput) {
     const created = await api.createBoard(payload);
+    setMyWorkOpen(false);
     await loadWorkspace(created.id);
     pushToast({
       title: `Created board "${created.name}"`,
@@ -1089,6 +1196,7 @@ export default function App() {
         api.getBoardState(targetBoardId, includeArchived),
         chartSprintId ? loadBurndownForSprint(chartSprintId) : Promise.resolve(),
         refreshNotifications(),
+        refreshMyWorkSummary(),
       ]);
       if (
         moveSeqRef.current === seq &&
@@ -1234,6 +1342,7 @@ export default function App() {
         ? notification.payload.board_id
         : activeBoardId;
 
+    setMyWorkOpen(false);
     let resolvedState = boardState;
     if (targetBoardId && targetBoardId !== activeBoardId) {
       resolvedState = await handleSelectBoard(targetBoardId);
@@ -1278,6 +1387,71 @@ export default function App() {
         });
       }
     }
+  }
+
+  async function navigateToBoardItem(
+    targetBoardId: string,
+    targetItemId: string,
+    initialTab?: ItemModalTab
+  ) {
+    setMyWorkOpen(false);
+    let resolvedState = boardState;
+    if (targetBoardId !== activeBoardId) {
+      resolvedState = await handleSelectBoard(targetBoardId);
+      if (!resolvedState) {
+        pushToast({
+          title: 'Board unavailable',
+          description: 'You may no longer have access to that board.',
+          tone: 'error',
+        });
+        return;
+      }
+    }
+    const opened = await openItemWithArchivedFallback(
+      targetBoardId,
+      targetItemId,
+      resolvedState,
+      initialTab
+    );
+    if (!opened) {
+      pushToast({
+        title: 'Card unavailable',
+        description: 'This card may have been deleted or moved.',
+        tone: 'info',
+      });
+    }
+  }
+
+  async function navigateToBoardMessage(
+    targetBoardId: string,
+    messageId: string
+  ) {
+    setMyWorkOpen(false);
+    if (targetBoardId !== activeBoardId) {
+      const resolvedState = await handleSelectBoard(targetBoardId);
+      if (!resolvedState) {
+        pushToast({
+          title: 'Board unavailable',
+          description: 'You may no longer have access to that board.',
+          tone: 'error',
+        });
+        return;
+      }
+    }
+    setFocusDiscussionMessageId(messageId);
+    setDiscussionOpen(true);
+  }
+
+  function handleSelectSearchItem(hit: SearchItemHit) {
+    void navigateToBoardItem(hit.board_id, hit.id, 'details');
+  }
+
+  function handleSelectSearchComment(hit: SearchCommentHit) {
+    void navigateToBoardItem(hit.board_id, hit.item_id, 'discussion');
+  }
+
+  function handleSelectSearchMessage(hit: SearchMessageHit) {
+    void navigateToBoardMessage(hit.board_id, hit.id);
   }
 
   if (loadingAuth) {
@@ -1334,15 +1508,23 @@ export default function App() {
         activeBoard={
           boards.find((b) => b.id === activeBoardId) ?? boardState?.board ?? null
         }
+        myWorkOpen={myWorkOpen}
+        myWorkOpenCount={myWorkSummary?.assigned_open ?? 0}
+        myWorkOverdueCount={myWorkSummary?.overdue_count ?? 0}
         untriagedCount={boardState?.untriaged_feedback_count ?? 0}
         teamTriageCount={totalTeamTriageCount}
         notifications={notifications}
         unreadNotifications={unreadNotifications}
         onSelectBoard={(boardId) => void handleSelectBoard(boardId)}
+        onToggleMyWork={() => setMyWorkOpen((prev) => !prev)}
+        onOpenSearch={() => setGlobalSearchOpen(true)}
         onCreateBoard={handleCreateBoard}
         onSwitchOrg={handleSwitchOrg}
         onOpenNewItem={() => {
+          setMyWorkOpen(false);
           setEditingItem(null);
+          setModalInitialDueDate(undefined);
+          setModalInitialTab(undefined);
           setModalColumnId(boardState?.columns[0]?.id);
           setItemModalOpen(true);
         }}
@@ -1426,7 +1608,21 @@ export default function App() {
         </div>
       )}
 
-      {boardState && filteredBoardState ? (
+      {myWorkOpen ? (
+        <MyWorkView
+          organizationId={auth.organization.id}
+          userId={auth.user.id}
+          orgItemTypes={orgItemTypes}
+          hasActiveBoard={Boolean(boardState)}
+          refreshTrigger={myWorkRefreshTrigger}
+          onBackToBoard={() => setMyWorkOpen(false)}
+          onOpenItem={(targetBoardId, targetItemId) =>
+            void navigateToBoardItem(targetBoardId, targetItemId, 'details')
+          }
+          onOpenTeamTriage={() => setTeamTriageOpen(true)}
+          onSummaryLoaded={setMyWorkSummary}
+        />
+      ) : boardState && filteredBoardState ? (
         <>
           <BoardHeader
             boardState={boardState}
@@ -1434,9 +1630,11 @@ export default function App() {
             sprints={sprints}
             teams={teams}
             selectedSprintId={selectedSprintId}
+            activeView={boardView}
             burndown={burndown}
             showBurndown={showBurndown}
             toggling={togglingGamification}
+            onChangeView={setBoardView}
             onSelectSprint={(id) => void handleSelectSprint(id)}
             onToggleBurndown={() => setShowBurndown((prev) => !prev)}
             onOpenSprintManager={() => setSprintManagerOpen(true)}
@@ -1460,24 +1658,71 @@ export default function App() {
             onChange={(next) => void handleFiltersChange(next)}
             onClearAll={() => void handleResetAllFilters()}
           />
-          <BoardView
-            boardState={filteredBoardState}
-            allBoardItems={boardState.items}
-            memberNameById={memberNameById}
-            teamNameById={teamNameById}
-            onMoveItem={handleMoveItem}
-            onAddCard={(columnId) => {
-              setEditingItem(null);
-              setModalColumnId(columnId);
-              setItemModalOpen(true);
-            }}
-            onEditCard={(item) => {
-              setEditingItem(item);
-              setModalColumnId(item.column_id);
-              setItemModalOpen(true);
-            }}
-            onResetFilters={() => void handleResetAllFilters()}
-          />
+          {boardView === 'kanban' && (
+            <BoardView
+              boardState={filteredBoardState}
+              allBoardItems={boardState.items}
+              memberNameById={memberNameById}
+              teamNameById={teamNameById}
+              onMoveItem={handleMoveItem}
+              onAddCard={(columnId) => {
+                setEditingItem(null);
+                setModalInitialDueDate(undefined);
+                setModalColumnId(columnId);
+                setItemModalOpen(true);
+              }}
+              onEditCard={(item) => {
+                setEditingItem(item);
+                setModalInitialDueDate(undefined);
+                setModalColumnId(item.column_id);
+                setItemModalOpen(true);
+              }}
+              onResetFilters={() => void handleResetAllFilters()}
+            />
+          )}
+          {boardView === 'table' && (
+            <BoardTableView
+              boardState={filteredBoardState}
+              allBoardItems={boardState.items}
+              sprints={sprints}
+              memberNameById={memberNameById}
+              teamNameById={teamNameById}
+              onMoveItem={handleMoveItem}
+              onAddCard={(columnId) => {
+                setEditingItem(null);
+                setModalInitialDueDate(undefined);
+                setModalColumnId(columnId);
+                setItemModalOpen(true);
+              }}
+              onEditCard={(item) => {
+                setEditingItem(item);
+                setModalInitialDueDate(undefined);
+                setModalColumnId(item.column_id);
+                setItemModalOpen(true);
+              }}
+              onResetFilters={() => void handleResetAllFilters()}
+            />
+          )}
+          {boardView === 'calendar' && (
+            <BoardCalendarView
+              boardState={filteredBoardState}
+              allBoardItems={boardState.items}
+              memberNameById={memberNameById}
+              onAddCardWithDate={(dueDateIso) => {
+                setEditingItem(null);
+                setModalInitialDueDate(dueDateIso);
+                setModalColumnId(boardState.columns[0]?.id);
+                setItemModalOpen(true);
+              }}
+              onEditCard={(item) => {
+                setEditingItem(item);
+                setModalInitialDueDate(undefined);
+                setModalColumnId(item.column_id);
+                setItemModalOpen(true);
+              }}
+              onResetFilters={() => void handleResetAllFilters()}
+            />
+          )}
         </>
       ) : (
         <div className="mx-auto max-w-md px-6 py-16 text-center space-y-4">
@@ -1561,20 +1806,44 @@ export default function App() {
         currentUserRole={auth.role}
         defaultSprintId={defaultSprintIdForNewCard}
         initialColumnId={modalColumnId}
+        initialDueDate={modalInitialDueDate}
+        initialTab={modalInitialTab}
         editingItem={editingItem}
         onClose={() => {
           setItemModalOpen(false);
           setEditingItem(null);
+          setModalInitialDueDate(undefined);
+          setModalInitialTab(undefined);
         }}
         onSelectItem={(item) => {
           setEditingItem(item);
           setModalColumnId(item.column_id);
+          setModalInitialDueDate(undefined);
+          setModalInitialTab('details');
           setItemModalOpen(true);
         }}
         onSubmit={handleSubmitItem}
         onArchiveToggle={handleArchiveToggle}
         onDeleteItem={handleDeleteItem}
         onMutated={refreshActiveBoard}
+      />
+
+      <GlobalSearchModal
+        key={`${auth.organization.id}:${auth.user.id}`}
+        open={globalSearchOpen}
+        organizationId={auth.organization.id}
+        userId={auth.user.id}
+        activeBoardId={activeBoardId}
+        activeBoardName={
+          boards.find((b) => b.id === activeBoardId)?.name ??
+          boardState?.board.name ??
+          null
+        }
+        orgItemTypes={orgItemTypes}
+        onClose={() => setGlobalSearchOpen(false)}
+        onSelectItem={handleSelectSearchItem}
+        onSelectComment={handleSelectSearchComment}
+        onSelectMessage={handleSelectSearchMessage}
       />
 
       <TeamTriageDrawer
@@ -1584,33 +1853,9 @@ export default function App() {
         orgMembers={orgMembers}
         boards={boards}
         onClose={() => setTeamTriageOpen(false)}
-        onOpenItem={async (targetBoardId, targetItemId) => {
-          let resolvedState = boardState;
-          if (targetBoardId !== activeBoardId) {
-            resolvedState = await handleSelectBoard(targetBoardId);
-            if (!resolvedState) {
-              pushToast({
-                title: 'Board unavailable',
-                description:
-                  'Could not open the board for this team triage card.',
-                tone: 'error',
-              });
-              return;
-            }
-          }
-          const opened = await openItemWithArchivedFallback(
-            targetBoardId,
-            targetItemId,
-            resolvedState
-          );
-          if (!opened) {
-            pushToast({
-              title: 'Card unavailable',
-              description: 'This card may have been deleted or moved.',
-              tone: 'info',
-            });
-          }
-        }}
+        onOpenItem={(targetBoardId, targetItemId) =>
+          navigateToBoardItem(targetBoardId, targetItemId, 'details')
+        }
         onAssigned={refreshActiveBoard}
       />
 

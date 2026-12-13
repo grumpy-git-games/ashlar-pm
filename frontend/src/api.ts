@@ -30,6 +30,7 @@ import type {
   ItemTypeIconName,
   ItemWatchersResponse,
   ListNotificationsResponse,
+  MyWorkResponse,
   NotificationEventType,
   NotificationPreference,
   NotificationRecord,
@@ -50,6 +51,8 @@ import type {
   ReleaseNotesResponse,
   ResetPasswordResponse,
   RevokeOtherSessionsResponse,
+  SearchResponse,
+  SearchScope,
   Severity,
   Sprint,
   SprintStatus,
@@ -1077,5 +1080,44 @@ export const api = {
       params.set('actor_user_id', filters.actor_user_id);
     }
     return `/api/v1/boards/${boardId}/communication-audit/export?${params.toString()}`;
+  },
+
+  search(params: {
+    q: string;
+    scope?: SearchScope;
+    board_id?: string;
+    include_archived?: boolean;
+    limit?: number;
+  }): Promise<SearchResponse> {
+    const sp = new URLSearchParams();
+    sp.set('q', params.q);
+    if (params.scope && params.scope !== 'all') {
+      sp.set('scope', params.scope);
+    }
+    if (params.board_id) {
+      sp.set('board_id', params.board_id);
+    }
+    if (params.include_archived) {
+      sp.set('include_archived', 'true');
+    }
+    if (params.limit !== undefined) {
+      sp.set('limit', String(params.limit));
+    }
+    return request<SearchResponse>(`/api/v1/search?${sp.toString()}`);
+  },
+
+  getMyWork(params?: {
+    include_done?: boolean;
+    due_days?: number;
+  }): Promise<MyWorkResponse> {
+    const sp = new URLSearchParams();
+    if (params?.include_done) {
+      sp.set('include_done', 'true');
+    }
+    if (params?.due_days !== undefined) {
+      sp.set('due_days', String(params.due_days));
+    }
+    const qs = sp.toString() ? `?${sp.toString()}` : '';
+    return request<MyWorkResponse>(`/api/v1/my-work${qs}`);
   },
 };
