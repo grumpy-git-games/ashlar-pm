@@ -11,12 +11,14 @@ use uuid::Uuid;
 use crate::{
     auth::{
         attach_cookie, build_clear_session_cookie, build_session_cookie, extract_client_ip,
-        extract_sanitized_user_agent, extract_session_token, generate_session_token, hash_password,
-        hash_session_token, session_expiry, verify_password, AuthUser,
+        extract_sanitized_user_agent, extract_session_token, generate_password_reset_token,
+        generate_session_token, hash_password, hash_password_reset_token, hash_session_token,
+        password_reset_expiry, session_expiry, validate_password, verify_password, AuthUser,
     },
     demo::{is_demo_email, DEMO_ORG_SLUG},
     error::{AppError, AppResult},
     models::{OrganizationSummary, UserSummary},
+    outbound::{enqueue_smtp_email_tx, EmailMessage},
     AppState,
 };
 
@@ -55,6 +57,55 @@ pub struct ActiveSessionSummary {
 #[derive(Serialize)]
 pub struct RevokeOtherSessionsResponse {
     pub revoked_count: u64,
+}
+
+#[derive(Deserialize)]
+pub struct ChangePasswordRequest {
+    pub current_password: String,
+    pub new_password: String,
+    pub revoke_other_sessions: Option<bool>,
+}
+
+#[derive(Serialize)]
+pub struct ChangePasswordResponse {
+    pub status: &'static str,
+    pub revoked_sessions: u64,
+}
+
+#[derive(Deserialize)]
+pub struct ForgotPasswordRequest {
+    pub email: String,
+}
+
+#[derive(Serialize)]
+pub struct ForgotPasswordResponse {
+    pub status: &'static str,
+    pub smtp_configured: bool,
+}
+
+#[derive(Deserialize)]
+pub struct ResetPasswordRequest {
+    pub token: String,
+    pub new_password: String,
+}
+
+#[derive(Serialize)]
+pub struct ResetPasswordResponse {
+    pub status: &'static str,
+}
+
+#[derive(FromRow)]
+struct ForgotPasswordUserRow {
+    id: Uuid,
+    email: String,
+    display_name: String,
+    organization_id: Uuid,
+}
+
+#[derive(FromRow)]
+struct ResetTokenClaimRow {
+    id: Uuid,
+    user_id: Uuid,
 }
 
 #[derive(Serialize)]
@@ -647,6 +698,264 @@ pub async fn revoke_other_sessions(
 
     Ok(Json(RevokeOtherSessionsResponse {
         revoked_count: result.rows_affected(),
+    }))
+}
+
+pub async fn change_password(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Json(payload): Json<ChangePasswordRequest>,
+) -> AppResult<Json<ChangePasswordResponse>> {
+    if state.seed_demo_data && is_demo_email(&auth.email) {
+        return Err(AppError::Forbidden(
+            "demo account password cannot be changed while SEED_DEMO_DATA=true".to_string(),
+        ));
+    }
+
+    validate_password(&payload.new_password)?;
+    if payload.new_password == payload.current_password {
+        return Err(AppError::BadRequest(
+            "new password must be different from current password".to_string(),
+        ));
+    }
+
+    let current_hash: String = sqlx::query_scalar("SELECT password_hash FROM users WHERE id = $1")
+        .bind(auth.user_id)
+        .fetch_one(&state.db)
+        .await?;
+
+    let valid = verify_password(payload.current_password, current_hash).await?;
+    if !valid {
+        return Err(AppError::Unauthorized(
+            "current password is incorrect".to_string(),
+        ));
+    }
+
+    let new_hash = hash_password(payload.new_password).await?;
+    let revoke_others = payload.revoke_other_sessions.unwrap_or(true);
+
+    let mut tx = state.db.begin().await?;
+    sqlx::query("UPDATE users SET password_hash = $1 WHERE id = $2")
+        .bind(&new_hash)
+        .bind(auth.user_id)
+        .execute(&mut *tx)
+        .await?;
+
+    let revoked_sessions = if revoke_others {
+        sqlx::query("DELETE FROM sessions WHERE user_id = $1 AND token_hash <> $2")
+            .bind(auth.user_id)
+            .bind(&auth.token_hash)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected()
+    } else {
+        0
+    };
+
+    tx.commit().await?;
+
+    Ok(Json(ChangePasswordResponse {
+        status: "password_changed",
+        revoked_sessions,
+    }))
+}
+
+pub async fn forgot_password(
+    State(state): State<AppState>,
+    extensions: Extensions,
+    req_headers: HeaderMap,
+    Json(payload): Json<ForgotPasswordRequest>,
+) -> AppResult<Json<ForgotPasswordResponse>> {
+    let client_ip = extract_client_ip(&req_headers, &extensions, state.trust_proxy_headers);
+    let email = payload.email.trim().to_lowercase();
+
+    if !state
+        .auth_rate_limiters
+        .forgot_password_ip
+        .check_and_record(&format!("ip:{client_ip}"))
+    {
+        return Err(AppError::TooManyRequests(
+            "too many password reset requests; please retry later".to_string(),
+        ));
+    }
+    if !email.is_empty()
+        && !state
+            .auth_rate_limiters
+            .forgot_password_email
+            .check_and_record(&format!("email:{email}"))
+    {
+        return Err(AppError::TooManyRequests(
+            "too many password reset requests; please retry later".to_string(),
+        ));
+    }
+
+    let smtp_configured = state.smtp_config.is_some() || state.email_transport.is_some();
+
+    if smtp_configured && !email.is_empty() && !(state.seed_demo_data && is_demo_email(&email)) {
+        let user_row = sqlx::query_as::<_, ForgotPasswordUserRow>(
+            r#"
+            SELECT
+                u.id,
+                u.email,
+                u.display_name,
+                om.organization_id
+            FROM users u
+            INNER JOIN organization_members om ON om.user_id = u.id
+            INNER JOIN organizations o ON o.id = om.organization_id
+            WHERE u.email = $1
+            ORDER BY o.created_at ASC
+            LIMIT 1
+            "#,
+        )
+        .bind(&email)
+        .fetch_optional(&state.db)
+        .await?;
+
+        if let Some(target) = user_row {
+            let raw_token = generate_password_reset_token();
+            let token_hash = hash_password_reset_token(&raw_token);
+            let expires_at = password_reset_expiry();
+            let reset_url = format!("{}/?reset={raw_token}", state.public_base_url);
+
+            let mut tx = state.db.begin().await?;
+
+            sqlx::query(
+                "UPDATE password_reset_tokens SET used_at = now() WHERE user_id = $1 AND used_at IS NULL",
+            )
+            .bind(target.id)
+            .execute(&mut *tx)
+            .await?;
+
+            sqlx::query(
+                r#"
+                INSERT INTO password_reset_tokens (id, user_id, token_hash, created_by_user_id, expires_at)
+                VALUES ($1, $2, $3, NULL, $4)
+                "#,
+            )
+            .bind(Uuid::new_v4())
+            .bind(target.id)
+            .bind(&token_hash)
+            .bind(expires_at)
+            .execute(&mut *tx)
+            .await?;
+
+            let email_msg = EmailMessage {
+                to: target.email,
+                subject: "Reset your Ashlar password".to_string(),
+                text_body: format!(
+                    "Hi {},\n\nWe received a request to reset your Ashlar password. Use this one-time link within 1 hour:\n\n{}\n\nIf you did not request a password reset, you can safely ignore this email.\n",
+                    target.display_name, reset_url
+                ),
+            };
+
+            enqueue_smtp_email_tx(
+                &mut tx,
+                &state.session_secret,
+                target.organization_id,
+                None,
+                "auth.password_reset",
+                &email_msg,
+            )
+            .await?;
+
+            tx.commit().await?;
+        }
+    }
+
+    Ok(Json(ForgotPasswordResponse {
+        status: "accepted",
+        smtp_configured,
+    }))
+}
+
+pub async fn reset_password(
+    State(state): State<AppState>,
+    extensions: Extensions,
+    req_headers: HeaderMap,
+    Json(payload): Json<ResetPasswordRequest>,
+) -> AppResult<Json<ResetPasswordResponse>> {
+    let client_ip = extract_client_ip(&req_headers, &extensions, state.trust_proxy_headers);
+    if !state
+        .auth_rate_limiters
+        .reset_password_ip
+        .check_and_record(&format!("ip:{client_ip}"))
+    {
+        return Err(AppError::TooManyRequests(
+            "too many password reset attempts; please retry later".to_string(),
+        ));
+    }
+
+    let raw_token = payload.token.trim();
+    if raw_token.is_empty() {
+        return Err(AppError::BadRequest(
+            "invalid or expired password reset token".to_string(),
+        ));
+    }
+
+    validate_password(&payload.new_password)?;
+
+    let token_hash = hash_password_reset_token(raw_token);
+
+    let token_candidate_exists: bool = sqlx::query_scalar(
+        r#"
+        SELECT EXISTS(
+            SELECT 1
+            FROM password_reset_tokens
+            WHERE token_hash = $1
+              AND used_at IS NULL
+              AND expires_at > now()
+        )
+        "#,
+    )
+    .bind(&token_hash)
+    .fetch_one(&state.db)
+    .await?;
+
+    if !token_candidate_exists {
+        return Err(AppError::BadRequest(
+            "invalid or expired password reset token".to_string(),
+        ));
+    }
+
+    let new_hash = hash_password(payload.new_password).await?;
+
+    let mut tx = state.db.begin().await?;
+
+    let claimed = sqlx::query_as::<_, ResetTokenClaimRow>(
+        r#"
+        SELECT id, user_id
+        FROM password_reset_tokens
+        WHERE token_hash = $1
+          AND used_at IS NULL
+          AND expires_at > now()
+        FOR UPDATE
+        "#,
+    )
+    .bind(&token_hash)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or_else(|| AppError::BadRequest("invalid or expired password reset token".to_string()))?;
+
+    sqlx::query("UPDATE password_reset_tokens SET used_at = now() WHERE id = $1")
+        .bind(claimed.id)
+        .execute(&mut *tx)
+        .await?;
+
+    sqlx::query("UPDATE users SET password_hash = $1 WHERE id = $2")
+        .bind(&new_hash)
+        .bind(claimed.user_id)
+        .execute(&mut *tx)
+        .await?;
+
+    sqlx::query("DELETE FROM sessions WHERE user_id = $1")
+        .bind(claimed.user_id)
+        .execute(&mut *tx)
+        .await?;
+
+    tx.commit().await?;
+
+    Ok(Json(ResetPasswordResponse {
+        status: "password_reset",
     }))
 }
 

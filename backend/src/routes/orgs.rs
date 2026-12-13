@@ -14,7 +14,8 @@ use uuid::Uuid;
 use crate::{
     auth::{
         attach_cookie, build_session_cookie, extract_client_ip, extract_sanitized_user_agent,
-        extract_session_token, generate_session_token, hash_password, hash_session_token,
+        extract_session_token, generate_password_reset_token, generate_session_token,
+        hash_password, hash_password_reset_token, hash_session_token, password_reset_expiry,
         session_expiry, AuthUser,
     },
     demo::{is_demo_email, DEMO_ORG_SLUG},
@@ -77,6 +78,18 @@ pub struct ListOrgEventsQuery {
 pub struct ListOrgEventsResponse {
     pub events: Vec<OrganizationEvent>,
     pub next_after_seq: i64,
+}
+
+#[derive(Serialize)]
+pub struct PasswordResetLinkResponse {
+    pub reset_path: String,
+    pub expires_at: DateTime<Utc>,
+}
+
+#[derive(FromRow)]
+struct ResetLinkTargetRow {
+    email: String,
+    role: String,
 }
 
 #[derive(FromRow)]
@@ -447,6 +460,86 @@ pub async fn remove_member(
     tx.commit().await?;
 
     Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn create_member_password_reset_link(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(target_user_id): Path<Uuid>,
+) -> AppResult<(StatusCode, Json<PasswordResetLinkResponse>)> {
+    auth.require_org_admin()?;
+
+    if target_user_id == auth.user_id {
+        return Err(AppError::BadRequest(
+            "use Change Password in Account & Security to update your own password".to_string(),
+        ));
+    }
+
+    let mut tx = state.db.begin().await?;
+
+    let target = sqlx::query_as::<_, ResetLinkTargetRow>(
+        r#"
+        SELECT u.email, om.role
+        FROM organization_members om
+        INNER JOIN users u ON u.id = om.user_id
+        WHERE om.organization_id = $1
+          AND om.user_id = $2
+        FOR UPDATE OF om
+        "#,
+    )
+    .bind(auth.organization_id)
+    .bind(target_user_id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or_else(|| AppError::NotFound("organization member not found".to_string()))?;
+
+    if state.seed_demo_data && is_demo_email(&target.email) {
+        return Err(AppError::Forbidden(
+            "cannot generate password reset links for demo accounts".to_string(),
+        ));
+    }
+
+    if !auth.is_org_owner() && target.role != "member" {
+        return Err(AppError::Forbidden(
+            "only an organization owner can generate password reset links for owners or admins"
+                .to_string(),
+        ));
+    }
+
+    sqlx::query(
+        "UPDATE password_reset_tokens SET used_at = now() WHERE user_id = $1 AND used_at IS NULL",
+    )
+    .bind(target_user_id)
+    .execute(&mut *tx)
+    .await?;
+
+    let raw_token = generate_password_reset_token();
+    let token_hash = hash_password_reset_token(&raw_token);
+    let expires_at = password_reset_expiry();
+
+    sqlx::query(
+        r#"
+        INSERT INTO password_reset_tokens (id, user_id, token_hash, created_by_user_id, expires_at)
+        VALUES ($1, $2, $3, $4, $5)
+        "#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(target_user_id)
+    .bind(&token_hash)
+    .bind(auth.user_id)
+    .bind(expires_at)
+    .execute(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
+
+    Ok((
+        StatusCode::CREATED,
+        Json(PasswordResetLinkResponse {
+            reset_path: format!("/?reset={raw_token}"),
+            expires_at,
+        }),
+    ))
 }
 
 pub async fn list_invites(

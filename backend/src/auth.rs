@@ -25,8 +25,37 @@ use crate::{
 
 pub const SESSION_COOKIE_NAME: &str = "ashlar_session";
 pub const SESSION_TTL_DAYS: i64 = 7;
+pub const PASSWORD_RESET_TTL_HOURS: i64 = 1;
+pub const MIN_PASSWORD_CHARS: usize = 8;
+pub const MAX_PASSWORD_CHARS: usize = 128;
 pub const MAX_CLIENT_IP_CHARS: usize = 64;
 pub const MAX_USER_AGENT_CHARS: usize = 200;
+
+pub fn validate_password(password: &str) -> AppResult<()> {
+    let len = password.chars().count();
+    if !(MIN_PASSWORD_CHARS..=MAX_PASSWORD_CHARS).contains(&len) {
+        return Err(AppError::BadRequest(format!(
+            "password must be between {MIN_PASSWORD_CHARS} and {MAX_PASSWORD_CHARS} characters"
+        )));
+    }
+    Ok(())
+}
+
+pub fn generate_password_reset_token() -> String {
+    let mut bytes = [0u8; 32];
+    rand::rngs::OsRng.fill_bytes(&mut bytes);
+    hex::encode(bytes)
+}
+
+pub fn hash_password_reset_token(raw_token: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(raw_token.as_bytes());
+    hex::encode(hasher.finalize())
+}
+
+pub fn password_reset_expiry() -> DateTime<Utc> {
+    Utc::now() + Duration::hours(PASSWORD_RESET_TTL_HOURS)
+}
 
 pub fn extract_client_ip(
     headers: &HeaderMap,

@@ -190,6 +190,9 @@ pub fn build_router_with_static(state: AppState, static_dir: Option<&Path>) -> R
         .route("/auth/logout", post(routes::auth::logout))
         .route("/auth/me", get(routes::auth::me))
         .route("/auth/profile", patch(routes::auth::update_profile))
+        .route("/auth/change-password", post(routes::auth::change_password))
+        .route("/auth/forgot-password", post(routes::auth::forgot_password))
+        .route("/auth/reset-password", post(routes::auth::reset_password))
         .route("/auth/sessions", get(routes::auth::list_sessions))
         .route(
             "/auth/sessions/revoke-others",
@@ -203,6 +206,10 @@ pub fn build_router_with_static(state: AppState, static_dir: Option<&Path>) -> R
         .route(
             "/org/members/{user_id}",
             patch(routes::orgs::update_member_role).delete(routes::orgs::remove_member),
+        )
+        .route(
+            "/org/members/{user_id}/password-reset-link",
+            post(routes::orgs::create_member_password_reset_link),
         )
         .route(
             "/org/invites",
