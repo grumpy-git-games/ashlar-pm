@@ -5,6 +5,7 @@ export type FeedbackStatus = 'untriaged' | 'linked' | 'dismissed';
 export type SprintStatus = 'planned' | 'active' | 'completed';
 export type OrgRole = 'owner' | 'admin' | 'member';
 export type BoardVisibility = 'org' | 'restricted';
+export type BoardViewMode = 'kanban' | 'table' | 'calendar';
 export type CustomFieldType = 'text' | 'number' | 'date' | 'select' | 'checkbox';
 export type AccentColor =
   | 'slate'

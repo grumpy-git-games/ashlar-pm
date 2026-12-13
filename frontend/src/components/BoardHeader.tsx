@@ -2,15 +2,19 @@ import { useMemo } from 'react';
 import {
   Activity,
   Calendar,
+  CalendarDays,
+  Columns3,
   FileText,
   Lock,
   MessageSquareText,
   Settings,
+  Table2,
   TrendingDown,
 } from 'lucide-react';
 import type {
   BoardCategory,
   BoardStateResponse,
+  BoardViewMode,
   BurndownResponse,
   Sprint,
   TeamWithMembers,
@@ -24,9 +28,11 @@ interface BoardHeaderProps {
   sprints: Sprint[];
   teams: TeamWithMembers[];
   selectedSprintId: string;
+  activeView: BoardViewMode;
   burndown: BurndownResponse | null;
   showBurndown: boolean;
   toggling: boolean;
+  onChangeView: (view: BoardViewMode) => void;
   onSelectSprint: (sprintId: string) => void;
   onToggleBurndown: () => void;
   onOpenSprintManager: () => void;
@@ -42,9 +48,11 @@ export function BoardHeader({
   sprints,
   teams,
   selectedSprintId,
+  activeView,
   burndown,
   showBurndown,
   toggling,
+  onChangeView,
   onSelectSprint,
   onToggleBurndown,
   onOpenSprintManager,
@@ -159,6 +167,40 @@ export function BoardHeader({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            {/* Multi-View Switcher (Kanban | Table | Calendar) */}
+            <div
+              role="tablist"
+              aria-label="Board view"
+              className="inline-flex items-center rounded-lg border border-slate-200 dark:border-slate-600 bg-[#F8F9FA] dark:bg-[#1E242B] p-0.5"
+            >
+              {(
+                [
+                  { id: 'kanban', label: 'Kanban', icon: Columns3 },
+                  { id: 'table', label: 'Table', icon: Table2 },
+                  { id: 'calendar', label: 'Calendar', icon: CalendarDays },
+                ] as const
+              ).map(({ id, label, icon: Icon }) => {
+                const selected = activeView === id;
+                return (
+                  <button
+                    key={id}
+                    type="button"
+                    role="tab"
+                    aria-selected={selected}
+                    onClick={() => onChangeView(id)}
+                    className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#C59B27] ${
+                      selected
+                        ? 'bg-[#C59B27] dark:bg-[#D4AF37] text-slate-950 font-semibold shadow-sm'
+                        : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-slate-100'
+                    }`}
+                  >
+                    <Icon className="h-3.5 w-3.5 shrink-0" />
+                    <span className="hidden sm:inline">{label}</span>
+                  </button>
+                );
+              })}
+            </div>
+
             {/* Sprint Selector */}
             <div className="flex items-center gap-1.5">
               <select

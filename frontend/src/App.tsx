@@ -9,9 +9,11 @@ import {
   EMPTY_FILTERS,
   type BoardFilters,
 } from './components/BoardFilterBar';
+import { BoardCalendarView } from './components/BoardCalendarView';
 import { BoardDiscussionDrawer } from './components/BoardDiscussionDrawer';
 import { BoardHeader } from './components/BoardHeader';
 import { BoardSettingsModal } from './components/BoardSettingsModal';
+import { BoardTableView } from './components/BoardTableView';
 import { BoardView } from './components/BoardView';
 import { DemoBanner } from './components/DemoBanner';
 import { ItemModal, type ItemFormValues } from './components/ItemModal';
@@ -37,6 +39,7 @@ import type {
   Board,
   BoardCategory,
   BoardStateResponse,
+  BoardViewMode,
   BurndownResponse,
   Item,
   NotificationRecord,
@@ -54,6 +57,7 @@ interface DeepLinkTarget {
   boardId: string | null;
   itemId: string | null;
   discussion: string | null;
+  view: BoardViewMode | 'my-work' | null;
 }
 
 function applyOptimisticMove(
@@ -109,7 +113,15 @@ function readDeepLinkFromUrl(): DeepLinkTarget {
   const boardId = params.get('board')?.trim() || null;
   const itemId = params.get('item')?.trim() || null;
   const discussion = params.get('discussion')?.trim() || null;
-  return { boardId, itemId, discussion };
+  const rawView = params.get('view')?.trim().toLowerCase() || '';
+  const view: BoardViewMode | 'my-work' | null =
+    rawView === 'table' ||
+    rawView === 'calendar' ||
+    rawView === 'kanban' ||
+    rawView === 'my-work'
+      ? rawView
+      : null;
+  return { boardId, itemId, discussion, view };
 }
 
 function clearInviteQueryParam() {
@@ -131,7 +143,7 @@ function clearResetQueryParam() {
 function clearWorkspaceQueryParams() {
   const url = new URL(window.location.href);
   let changed = false;
-  for (const key of ['board', 'item', 'discussion']) {
+  for (const key of ['board', 'item', 'discussion', 'view']) {
     if (url.searchParams.has(key)) {
       url.searchParams.delete(key);
       changed = true;
@@ -188,6 +200,10 @@ export default function App() {
   const [selectedSprintId, setSelectedSprintId] = useState<string>('');
   const [burndown, setBurndown] = useState<BurndownResponse | null>(null);
   const [showBurndown, setShowBurndown] = useState(false);
+  const [boardView, setBoardView] = useState<BoardViewMode>(() => {
+    const initial = pendingDeepLinkRef.current?.view;
+    return initial === 'table' || initial === 'calendar' ? initial : 'kanban';
+  });
   const [filters, setFilters] = useState<BoardFilters>(EMPTY_FILTERS);
   const [error, setError] = useState<string | null>(null);
 
@@ -195,6 +211,9 @@ export default function App() {
   const [modalColumnId, setModalColumnId] = useState<string | undefined>(
     undefined
   );
+  const [modalInitialDueDate, setModalInitialDueDate] = useState<
+    string | undefined
+  >(undefined);
   const [editingItem, setEditingItem] = useState<Item | null>(null);
   const [triageOpen, setTriageOpen] = useState(false);
   const [teamTriageOpen, setTeamTriageOpen] = useState(false);
@@ -552,6 +571,9 @@ export default function App() {
     if (activeBoardId) {
       params.set('board', activeBoardId);
     }
+    if (boardView !== 'kanban') {
+      params.set('view', boardView);
+    }
     if (itemModalOpen && editingItem) {
       params.set('item', editingItem.id);
     } else if (discussionOpen) {
@@ -568,6 +590,7 @@ export default function App() {
     urlSyncReady,
     inviteToken,
     activeBoardId,
+    boardView,
     itemModalOpen,
     editingItem,
     discussionOpen,
@@ -631,6 +654,7 @@ export default function App() {
       if (e.key.toLowerCase() === 'n') {
         e.preventDefault();
         setEditingItem(null);
+        setModalInitialDueDate(undefined);
         setModalColumnId(boardState.columns[0]?.id);
         setItemModalOpen(true);
       }
@@ -872,7 +896,9 @@ export default function App() {
     setSprints([]);
     setBurndown(null);
     setShowBurndown(false);
+    setBoardView('kanban');
     setItemModalOpen(false);
+    setModalInitialDueDate(undefined);
     setEditingItem(null);
     setTriageOpen(false);
     setTeamTriageOpen(false);
@@ -1343,6 +1369,7 @@ export default function App() {
         onSwitchOrg={handleSwitchOrg}
         onOpenNewItem={() => {
           setEditingItem(null);
+          setModalInitialDueDate(undefined);
           setModalColumnId(boardState?.columns[0]?.id);
           setItemModalOpen(true);
         }}
@@ -1434,9 +1461,11 @@ export default function App() {
             sprints={sprints}
             teams={teams}
             selectedSprintId={selectedSprintId}
+            activeView={boardView}
             burndown={burndown}
             showBurndown={showBurndown}
             toggling={togglingGamification}
+            onChangeView={setBoardView}
             onSelectSprint={(id) => void handleSelectSprint(id)}
             onToggleBurndown={() => setShowBurndown((prev) => !prev)}
             onOpenSprintManager={() => setSprintManagerOpen(true)}
@@ -1460,24 +1489,71 @@ export default function App() {
             onChange={(next) => void handleFiltersChange(next)}
             onClearAll={() => void handleResetAllFilters()}
           />
-          <BoardView
-            boardState={filteredBoardState}
-            allBoardItems={boardState.items}
-            memberNameById={memberNameById}
-            teamNameById={teamNameById}
-            onMoveItem={handleMoveItem}
-            onAddCard={(columnId) => {
-              setEditingItem(null);
-              setModalColumnId(columnId);
-              setItemModalOpen(true);
-            }}
-            onEditCard={(item) => {
-              setEditingItem(item);
-              setModalColumnId(item.column_id);
-              setItemModalOpen(true);
-            }}
-            onResetFilters={() => void handleResetAllFilters()}
-          />
+          {boardView === 'kanban' && (
+            <BoardView
+              boardState={filteredBoardState}
+              allBoardItems={boardState.items}
+              memberNameById={memberNameById}
+              teamNameById={teamNameById}
+              onMoveItem={handleMoveItem}
+              onAddCard={(columnId) => {
+                setEditingItem(null);
+                setModalInitialDueDate(undefined);
+                setModalColumnId(columnId);
+                setItemModalOpen(true);
+              }}
+              onEditCard={(item) => {
+                setEditingItem(item);
+                setModalInitialDueDate(undefined);
+                setModalColumnId(item.column_id);
+                setItemModalOpen(true);
+              }}
+              onResetFilters={() => void handleResetAllFilters()}
+            />
+          )}
+          {boardView === 'table' && (
+            <BoardTableView
+              boardState={filteredBoardState}
+              allBoardItems={boardState.items}
+              sprints={sprints}
+              memberNameById={memberNameById}
+              teamNameById={teamNameById}
+              onMoveItem={handleMoveItem}
+              onAddCard={(columnId) => {
+                setEditingItem(null);
+                setModalInitialDueDate(undefined);
+                setModalColumnId(columnId);
+                setItemModalOpen(true);
+              }}
+              onEditCard={(item) => {
+                setEditingItem(item);
+                setModalInitialDueDate(undefined);
+                setModalColumnId(item.column_id);
+                setItemModalOpen(true);
+              }}
+              onResetFilters={() => void handleResetAllFilters()}
+            />
+          )}
+          {boardView === 'calendar' && (
+            <BoardCalendarView
+              boardState={filteredBoardState}
+              allBoardItems={boardState.items}
+              memberNameById={memberNameById}
+              onAddCardWithDate={(dueDateIso) => {
+                setEditingItem(null);
+                setModalInitialDueDate(dueDateIso);
+                setModalColumnId(boardState.columns[0]?.id);
+                setItemModalOpen(true);
+              }}
+              onEditCard={(item) => {
+                setEditingItem(item);
+                setModalInitialDueDate(undefined);
+                setModalColumnId(item.column_id);
+                setItemModalOpen(true);
+              }}
+              onResetFilters={() => void handleResetAllFilters()}
+            />
+          )}
         </>
       ) : (
         <div className="mx-auto max-w-md px-6 py-16 text-center space-y-4">
@@ -1561,10 +1637,12 @@ export default function App() {
         currentUserRole={auth.role}
         defaultSprintId={defaultSprintIdForNewCard}
         initialColumnId={modalColumnId}
+        initialDueDate={modalInitialDueDate}
         editingItem={editingItem}
         onClose={() => {
           setItemModalOpen(false);
           setEditingItem(null);
+          setModalInitialDueDate(undefined);
         }}
         onSelectItem={(item) => {
           setEditingItem(item);

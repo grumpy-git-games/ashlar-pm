@@ -78,7 +78,7 @@ export interface ItemFormValues {
   custom_fields: Record<string, unknown>;
 }
 
-type ItemModalTab = 'details' | 'subtasks' | 'discussion';
+export type ItemModalTab = 'details' | 'subtasks' | 'discussion';
 
 type PendingNavAction =
   | { kind: 'close' }
@@ -100,6 +100,8 @@ interface ItemModalProps {
   currentUserRole: OrgRole;
   defaultSprintId?: string | null;
   initialColumnId?: string;
+  initialDueDate?: string;
+  initialTab?: ItemModalTab;
   editingItem: Item | null;
   onClose: () => void;
   onSelectItem: (item: Item) => void;
@@ -153,6 +155,8 @@ export function ItemModal({
   currentUserRole,
   defaultSprintId,
   initialColumnId,
+  initialDueDate,
+  initialTab,
   editingItem,
   onClose,
   onSelectItem,
@@ -239,6 +243,10 @@ export function ItemModal({
   defaultSprintIdRef.current = defaultSprintId;
   const initialColumnIdRef = useRef(initialColumnId);
   initialColumnIdRef.current = initialColumnId;
+  const initialDueDateRef = useRef(initialDueDate);
+  initialDueDateRef.current = initialDueDate;
+  const initialTabRef = useRef(initialTab);
+  initialTabRef.current = initialTab;
 
   const canManageBoard = useMemo(
     () =>
@@ -329,7 +337,7 @@ export function ItemModal({
   useEffect(() => {
     if (!open) return;
     const item = editingItemRef.current;
-    setActiveTab('details');
+    setActiveTab(item ? (initialTabRef.current ?? 'details') : 'details');
     setDescriptionPreview(false);
     setPendingNav(null);
     setLightboxAtt(null);
@@ -402,7 +410,7 @@ export function ItemModal({
         storyPointsInput: '',
         dealValueDollars: '',
         dealContact: '',
-        dueDate: '',
+        dueDate: initialDueDateRef.current ?? '',
         customValues: {},
       };
       setColumnId(nextVals.columnId);

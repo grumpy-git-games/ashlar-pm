@@ -11,7 +11,7 @@ Ensure `main` includes the M8 v1.0 hardening fixes (`c4165e1`), then create bran
   - Implement `GET /api/v1/my-work` (`include_done`, `due_days`) returning `assigned_to_me`, `watching` (deduplicated against own assigned items), `team_triage_count`, and summary counts (`assigned_open`, `overdue_count`, `due_soon_count`, `watching_open`, `team_triage_count`) with board/column/sprint/team names and subtask rollups — strictly scoped by confidential board visibility.
   - Add integration tests verifying assigned vs. watching deduplication, `include_done` toggle, overdue/due-soon summary counts, team leader/co-manager triage counts, cross-tenant isolation, and exclusion of restricted HR cards when access is revoked.
 
-- [ ] **Slice 3: Frontend Multi-View Planning (`BoardTableView` & `BoardCalendarView`) + URL View Sync**
+- [x] **Slice 3: Frontend Multi-View Planning (`BoardTableView` & `BoardCalendarView`) + URL View Sync**
   - Add a **Kanban | Table | Calendar** view switcher in `BoardHeader.tsx` synchronized with `?view=table|calendar` in `App.tsx`, sharing all existing `BoardFilterBar` and sprint filters.
   - Build `BoardTableView.tsx` with sortable headers (Title, Status, Priority, Due Date, Assignee, Updated), inline Status/Column `<select>` transitions calling `onMoveItem`, custom `show_on_card` columns, local-date overdue styling, and filtered empty-state reset banner.
   - Build `BoardCalendarView.tsx` with **Month** and **Week** modes, `Prev / Today / Next` controls, local-date `Today` highlighting, `+` quick-create per date cell (pre-populating `initialDueDate` in `ItemModal`), day overflow handling (`+N more`), and a collapsible **"Unscheduled (N)"** tray.
