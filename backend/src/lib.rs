@@ -433,6 +433,7 @@ pub fn build_router_with_static(state: AppState, static_dir: Option<&Path>) -> R
         )
         .route("/intake", post(routes::intake::external_intake))
         .route("/search", get(routes::search::global_search))
+        .route("/my-work", get(routes::my_work::get_my_work))
         .route("/demo/reset", post(routes::demo::reset_demo))
         .route("/demo/switch-user", post(routes::demo::switch_demo_user))
         .fallback(api_not_found);

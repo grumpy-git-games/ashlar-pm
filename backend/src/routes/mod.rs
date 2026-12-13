@@ -13,6 +13,7 @@ pub mod health;
 pub mod intake;
 pub mod item_types;
 pub mod items;
+pub mod my_work;
 pub mod notifications;
 pub mod orgs;
 pub mod outbound;

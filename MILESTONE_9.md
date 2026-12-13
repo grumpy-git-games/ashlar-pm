@@ -7,7 +7,7 @@ Ensure `main` includes the M8 v1.0 hardening fixes (`c4165e1`), then create bran
   - Implement `GET /api/v1/search` (`q`, `scope`, `board_id`, `include_archived`, `limit`) combining PostgreSQL `websearch_to_tsquery` ranking with properly escaped `ILIKE` prefix fallback, strict `organization_id` + confidential-board visibility filtering (matching `ensure_board_access`), and strict exclusion of soft-deleted comments/messages.
   - Add unit tests for `LIKE` wildcard escaping & snippet truncation, and integration tests proving full-text + prefix hits across cards/comments/notes, tenant isolation, exclusion of soft-deleted comments/notes, and zero leakage of confidential HR board content to non-HR admins.
 
-- [ ] **Slice 2: Cross-Board "My Work" Dashboard API**
+- [x] **Slice 2: Cross-Board "My Work" Dashboard API**
   - Implement `GET /api/v1/my-work` (`include_done`, `due_days`) returning `assigned_to_me`, `watching` (deduplicated against own assigned items), `team_triage_count`, and summary counts (`assigned_open`, `overdue_count`, `due_soon_count`, `watching_open`, `team_triage_count`) with board/column/sprint/team names and subtask rollups — strictly scoped by confidential board visibility.
   - Add integration tests verifying assigned vs. watching deduplication, `include_done` toggle, overdue/due-soon summary counts, team leader/co-manager triage counts, cross-tenant isolation, and exclusion of restricted HR cards when access is revoked.
 
