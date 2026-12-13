@@ -1618,6 +1618,7 @@ export default function App() {
             open={boardSettingsOpen}
             board={boardState.board}
             columns={boardState.columns}
+            boardItems={boardState.items}
             customFields={boardState.custom_fields ?? []}
             categories={boardCategories}
             orgItemTypes={orgItemTypes}
