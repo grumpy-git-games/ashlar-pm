@@ -34,7 +34,10 @@ import type {
   OrgRole,
   TeamWithMembers,
 } from '../types';
+import { ConfirmAction } from './ConfirmAction';
+import { ModalCloseButton, ModalShell } from './ModalShell';
 import { OutboundWebhooksPanel } from './OutboundWebhooksPanel';
+import { useToast } from './ToastProvider';
 import {
   ACCENT_COLORS,
   getAccentBadgeClass,
@@ -42,6 +45,31 @@ import {
   getItemTypeIcon,
   ITEM_TYPE_ICON_OPTIONS,
 } from '../utils/itemMeta';
+
+function getDescendantTeamIds(
+  rootId: string,
+  allTeams: TeamWithMembers[]
+): Set<string> {
+  const childrenByParent = new Map<string, string[]>();
+  for (const t of allTeams) {
+    if (t.parent_team_id) {
+      const list = childrenByParent.get(t.parent_team_id) ?? [];
+      list.push(t.id);
+      childrenByParent.set(t.parent_team_id, list);
+    }
+  }
+  const descendants = new Set<string>();
+  const stack = [...(childrenByParent.get(rootId) ?? [])];
+  while (stack.length > 0) {
+    const id = stack.pop()!;
+    if (descendants.has(id)) continue;
+    descendants.add(id);
+    for (const child of childrenByParent.get(id) ?? []) {
+      stack.push(child);
+    }
+  }
+  return descendants;
+}
 
 export type WorkspaceTab =
   | 'members'
@@ -109,12 +137,14 @@ export function WorkspaceSettingsModal({
   onSwitchOrg,
   onRefreshOrgData,
 }: WorkspaceSettingsModalProps) {
+  const { pushToast } = useToast();
   const [tab, setTab] = useState<WorkspaceTab>(initialTab);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
   // Invites state
   const [invites, setInvites] = useState<OrganizationInvite[]>([]);
+  const [loadingInvites, setLoadingInvites] = useState(false);
   const [inviteEmail, setInviteEmail] = useState('');
   const [inviteRole, setInviteRole] = useState<'member' | 'admin'>('member');
   const [createdInviteUrl, setCreatedInviteUrl] = useState<string | null>(null);
@@ -157,6 +187,7 @@ export function WorkspaceSettingsModal({
 
   // Notification preferences state
   const [prefs, setPrefs] = useState<NotificationPreference[]>([]);
+  const [loadingPrefs, setLoadingPrefs] = useState(false);
   const [integrationsStatus, setIntegrationsStatus] =
     useState<IntegrationsStatus | null>(null);
 
@@ -195,15 +226,19 @@ export function WorkspaceSettingsModal({
 
   const loadInvites = useCallback(async () => {
     if (!isOrgAdmin) return;
+    setLoadingInvites(true);
     try {
       const list = await api.listOrgInvites();
       setInvites(list);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Failed to load invites');
+    } finally {
+      setLoadingInvites(false);
     }
   }, [isOrgAdmin]);
 
   const loadPrefs = useCallback(async () => {
+    setLoadingPrefs(true);
     try {
       const list = await api.getNotificationPreferences();
       setPrefs(list);
@@ -213,6 +248,8 @@ export function WorkspaceSettingsModal({
           ? err.message
           : 'Failed to load notification preferences'
       );
+    } finally {
+      setLoadingPrefs(false);
     }
   }, []);
 
@@ -237,14 +274,13 @@ export function WorkspaceSettingsModal({
     }
   }, [open, tab, loadInvites, loadPrefs, loadIntegrationsStatus]);
 
-  if (!open) return null;
-
   async function handleRoleChange(userId: string, role: OrgRole) {
     setBusy(true);
     setError(null);
     try {
       await api.updateOrgMemberRole(userId, role);
       await onRefreshOrgData();
+      pushToast({ title: 'Member role updated', tone: 'success' });
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Failed to update role');
     } finally {
@@ -258,6 +294,7 @@ export function WorkspaceSettingsModal({
     try {
       await api.removeOrgMember(userId);
       await onRefreshOrgData();
+      pushToast({ title: 'Member removed from organization', tone: 'info' });
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Failed to remove member');
     } finally {
@@ -279,6 +316,7 @@ export function WorkspaceSettingsModal({
       setInviteEmail('');
       setCopiedInvite(false);
       await loadInvites();
+      pushToast({ title: 'Invite link created', tone: 'success' });
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Failed to create invite');
     } finally {
@@ -292,6 +330,7 @@ export function WorkspaceSettingsModal({
     try {
       await api.revokeOrgInvite(inviteId);
       await loadInvites();
+      pushToast({ title: 'Invitation revoked', tone: 'info' });
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Failed to revoke invite');
     } finally {
@@ -305,8 +344,9 @@ export function WorkspaceSettingsModal({
     setBusy(true);
     setError(null);
     try {
+      const createdName = newTeamName.trim();
       await api.createTeam({
-        name: newTeamName.trim(),
+        name: createdName,
         description: newTeamDesc.trim() || undefined,
         team_type: newTeamType.trim() || 'team',
         parent_team_id: newTeamParentId || null,
@@ -318,6 +358,7 @@ export function WorkspaceSettingsModal({
       setNewTeamDesc('');
       setNewTeamLeader('');
       await onRefreshOrgData();
+      pushToast({ title: `Created "${createdName}"`, tone: 'success' });
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Failed to create team');
     } finally {
@@ -334,6 +375,7 @@ export function WorkspaceSettingsModal({
     try {
       await api.updateTeam(teamId, patch);
       await onRefreshOrgData();
+      pushToast({ title: 'Team updated', tone: 'success' });
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Failed to update team');
     } finally {
@@ -347,6 +389,7 @@ export function WorkspaceSettingsModal({
     try {
       await api.deleteTeam(teamId);
       await onRefreshOrgData();
+      pushToast({ title: 'Team deleted', tone: 'info' });
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Failed to delete team');
     } finally {
@@ -367,6 +410,7 @@ export function WorkspaceSettingsModal({
       setAddMemberSelection((prev) => ({ ...prev, [teamId]: '' }));
       setAddMemberRoleInput((prev) => ({ ...prev, [teamId]: '' }));
       await onRefreshOrgData();
+      pushToast({ title: 'Added member to team', tone: 'success' });
     } catch (err) {
       setError(
         err instanceof ApiError ? err.message : 'Failed to add team member'
@@ -386,6 +430,10 @@ export function WorkspaceSettingsModal({
     try {
       await api.updateTeamMember(teamId, userId, patch);
       await onRefreshOrgData();
+      pushToast({
+        title: patch.team_role ? 'Team title saved' : 'Co-manager status updated',
+        tone: 'success',
+      });
     } catch (err) {
       setError(
         err instanceof ApiError ? err.message : 'Failed to update team member'
@@ -401,6 +449,7 @@ export function WorkspaceSettingsModal({
     try {
       await api.removeTeamMember(teamId, userId);
       await onRefreshOrgData();
+      pushToast({ title: 'Removed member from team', tone: 'info' });
     } catch (err) {
       setError(
         err instanceof ApiError ? err.message : 'Failed to remove team member'
@@ -416,12 +465,14 @@ export function WorkspaceSettingsModal({
     setBusy(true);
     setError(null);
     try {
+      const createdName = newCatName.trim();
       await api.createBoardCategory({
-        name: newCatName.trim(),
+        name: createdName,
         color: newCatColor,
       });
       setNewCatName('');
       await onRefreshOrgData();
+      pushToast({ title: `Added category "${createdName}"`, tone: 'success' });
     } catch (err) {
       setError(
         err instanceof ApiError ? err.message : 'Failed to create category'
@@ -440,6 +491,7 @@ export function WorkspaceSettingsModal({
     try {
       await api.updateBoardCategory(catId, patch);
       await onRefreshOrgData();
+      pushToast({ title: 'Category updated', tone: 'success' });
     } catch (err) {
       setError(
         err instanceof ApiError ? err.message : 'Failed to update category'
@@ -455,6 +507,7 @@ export function WorkspaceSettingsModal({
     try {
       await api.deleteBoardCategory(catId);
       await onRefreshOrgData();
+      pushToast({ title: 'Category deleted', tone: 'info' });
     } catch (err) {
       setError(
         err instanceof ApiError ? err.message : 'Failed to delete category'
@@ -497,6 +550,7 @@ export function WorkspaceSettingsModal({
       setNewTypeLabel('');
       setNewTypeContactLabel('');
       await onRefreshOrgData();
+      pushToast({ title: `Added card type "${label}"`, tone: 'success' });
     } catch (err) {
       setError(
         err instanceof ApiError ? err.message : 'Failed to create item type'
@@ -534,6 +588,7 @@ export function WorkspaceSettingsModal({
     try {
       await api.deleteItemType(typeId);
       await onRefreshOrgData();
+      pushToast({ title: 'Card type deleted', tone: 'info' });
     } catch (err) {
       setError(
         err instanceof ApiError ? err.message : 'Failed to delete item type'
@@ -571,6 +626,7 @@ export function WorkspaceSettingsModal({
     try {
       await navigator.clipboard.writeText(text);
       setCopiedInvite(true);
+      pushToast({ title: 'Invite link copied to clipboard', tone: 'success' });
       setTimeout(() => setCopiedInvite(false), 2000);
     } catch {
       setCopiedInvite(false);
@@ -590,52 +646,66 @@ export function WorkspaceSettingsModal({
   ];
 
   return (
-    <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/55 p-4">
-      <div className="w-full max-w-3xl max-h-[90vh] flex flex-col rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#2A323D] shadow-xl overflow-hidden">
-        <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-700 px-6 py-4">
-          <div className="flex items-center gap-2">
-            <Building2 className="h-4 w-4 text-[#C59B27] dark:text-[#D4AF37]" />
-            <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
-              Workspace Settings — {auth.organization.name}
-            </h2>
-          </div>
+    <ModalShell
+      open={open}
+      onRequestClose={onClose}
+      labelledBy="workspace-settings-title"
+      panelClassName="w-full max-w-3xl max-h-[90vh] flex flex-col rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#2A323D] shadow-xl overflow-hidden outline-none"
+    >
+      <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-700 px-6 py-4">
+        <div className="flex items-center gap-2 min-w-0">
+          <Building2 className="h-4 w-4 shrink-0 text-[#C59B27] dark:text-[#D4AF37]" />
+          <h2
+            id="workspace-settings-title"
+            className="text-base font-semibold text-slate-900 dark:text-slate-100 truncate"
+          >
+            Workspace Settings — {auth.organization.name}
+          </h2>
+        </div>
+        <ModalCloseButton onClick={onClose} />
+      </div>
+
+      {/* Tabs */}
+      <div className="flex items-center gap-1 overflow-x-auto border-b border-slate-200 dark:border-slate-700 px-6 pt-2 bg-[#F8F9FA] dark:bg-[#232A33]">
+        {tabs.map(({ id, label, icon: Icon }) => (
+          <button
+            key={id}
+            type="button"
+            onClick={() => {
+              setTab(id);
+              setError(null);
+            }}
+            className={`inline-flex shrink-0 items-center gap-1.5 border-b-2 px-3 py-2 text-xs font-medium transition-colors ${
+              tab === id
+                ? 'border-[#C59B27] dark:border-[#D4AF37] text-[#8c6b12] dark:text-[#D4AF37]'
+                : 'border-transparent text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+            }`}
+          >
+            <Icon className="h-3.5 w-3.5" />
+            {label}
+          </button>
+        ))}
+      </div>
+
+      {/* Pinned Error Banner above scroll body */}
+      {error && (
+        <div
+          role="alert"
+          className="flex items-center justify-between gap-2 border-b border-red-200 dark:border-red-800 bg-red-50 dark:bg-red-950/40 px-6 py-2 text-xs text-red-700 dark:text-red-300"
+        >
+          <span>{error}</span>
           <button
             type="button"
-            onClick={onClose}
-            className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-[#1E242B] dark:hover:text-slate-200"
+            onClick={() => setError(null)}
+            aria-label="Dismiss error"
+            className="rounded p-0.5 text-red-500 hover:bg-red-100 dark:hover:bg-red-900/50"
           >
-            <X className="h-4 w-4" />
+            <X className="h-3.5 w-3.5" />
           </button>
         </div>
+      )}
 
-        {/* Tabs */}
-        <div className="flex items-center gap-1 overflow-x-auto border-b border-slate-200 dark:border-slate-700 px-6 pt-2 bg-[#F8F9FA] dark:bg-[#232A33]">
-          {tabs.map(({ id, label, icon: Icon }) => (
-            <button
-              key={id}
-              type="button"
-              onClick={() => {
-                setTab(id);
-                setError(null);
-              }}
-              className={`inline-flex shrink-0 items-center gap-1.5 border-b-2 px-3 py-2 text-xs font-medium transition-colors ${
-                tab === id
-                  ? 'border-[#C59B27] dark:border-[#D4AF37] text-[#8c6b12] dark:text-[#D4AF37]'
-                  : 'border-transparent text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
-              }`}
-            >
-              <Icon className="h-3.5 w-3.5" />
-              {label}
-            </button>
-          ))}
-        </div>
-
-        <div className="flex-1 overflow-y-auto p-6 space-y-5">
-          {error && (
-            <div className="rounded-lg border border-red-300 dark:border-red-800 bg-red-50 dark:bg-red-950/40 px-3 py-2 text-xs text-red-700 dark:text-red-300">
-              {error}
-            </div>
-          )}
+      <div className="flex-1 overflow-y-auto p-6 space-y-5">
 
           {/* TAB 1: Organizations & Members */}
           {tab === 'members' && (
@@ -690,7 +760,8 @@ export function WorkspaceSettingsModal({
                       </div>
 
                       <div className="flex items-center gap-2">
-                        {isOrgAdmin ? (
+                        {isOrgAdmin &&
+                        !(m.role === 'owner' && auth.role !== 'owner') ? (
                           <select
                             aria-label={`Role for ${m.display_name}`}
                             disabled={busy}
@@ -710,22 +781,33 @@ export function WorkspaceSettingsModal({
                             <option value="member">Member</option>
                           </select>
                         ) : (
-                          <span className="rounded-full bg-slate-200/80 dark:bg-[#2A323D] px-2 py-0.5 text-[10px] font-semibold capitalize text-slate-700 dark:text-slate-300">
+                          <span
+                            className={`rounded-full px-2 py-0.5 text-[10px] font-semibold capitalize ${
+                              m.role === 'owner'
+                                ? 'bg-[#C59B27]/20 text-[#8c6b12] dark:bg-[#D4AF37]/20 dark:text-[#D4AF37]'
+                                : 'bg-slate-200/80 dark:bg-[#2A323D] text-slate-700 dark:text-slate-300'
+                            }`}
+                          >
                             {m.role}
                           </span>
                         )}
 
-                        {isOrgAdmin && m.user_id !== auth.user.id && (
-                          <button
-                            type="button"
-                            disabled={busy}
-                            title="Remove from organization"
-                            onClick={() => void handleRemoveOrgMember(m.user_id)}
-                            className="rounded-md p-1 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 disabled:opacity-50"
-                          >
-                            <UserMinus className="h-3.5 w-3.5" />
-                          </button>
-                        )}
+                        {isOrgAdmin &&
+                          m.user_id !== auth.user.id &&
+                          !(m.role === 'owner' && auth.role !== 'owner') && (
+                            <ConfirmAction
+                              compact
+                              busy={busy}
+                              confirmLabel="Remove"
+                              onConfirm={() =>
+                                handleRemoveOrgMember(m.user_id)
+                              }
+                              triggerTitle={`Remove ${m.display_name} from organization`}
+                              triggerAriaLabel={`Remove ${m.display_name} from organization`}
+                              triggerClassName="rounded-md p-1 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 disabled:opacity-50"
+                              triggerLabel={<UserMinus className="h-3.5 w-3.5" />}
+                            />
+                          )}
                       </div>
                     </div>
                   ))}
@@ -806,7 +888,11 @@ export function WorkspaceSettingsModal({
                 <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
                   Invitations ({invites.length})
                 </h3>
-                {invites.length === 0 ? (
+                {loadingInvites && invites.length === 0 ? (
+                  <p className="py-6 text-center text-xs text-slate-400">
+                    Loading invitations…
+                  </p>
+                ) : invites.length === 0 ? (
                   <p className="rounded-lg border border-dashed border-slate-200 dark:border-slate-700 py-4 text-center text-xs text-slate-500 dark:text-slate-400">
                     No invitations created yet.
                   </p>
@@ -850,15 +936,19 @@ export function WorkspaceSettingsModal({
                         </div>
 
                         {!inv.accepted_at && (
-                          <button
-                            type="button"
-                            disabled={busy}
-                            onClick={() => void handleRevokeInvite(inv.id)}
-                            className="inline-flex items-center gap-1 rounded-md border border-red-300 dark:border-red-800/80 px-2 py-1 text-[11px] font-medium text-red-700 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40"
-                          >
-                            <Trash2 className="h-3 w-3" />
-                            Revoke
-                          </button>
+                          <ConfirmAction
+                            compact
+                            busy={busy}
+                            confirmLabel="Revoke"
+                            onConfirm={() => handleRevokeInvite(inv.id)}
+                            triggerClassName="inline-flex items-center gap-1 rounded-md border border-red-300 dark:border-red-800/80 px-2 py-1 text-[11px] font-medium text-red-700 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 disabled:opacity-50"
+                            triggerLabel={
+                              <>
+                                <Trash2 className="h-3 w-3" />
+                                Revoke
+                              </>
+                            }
+                          />
                         )}
                       </div>
                     );
@@ -966,6 +1056,10 @@ export function WorkspaceSettingsModal({
                     const parentName = team.parent_team_id
                       ? teamNameById.get(team.parent_team_id)
                       : null;
+                    const descendantIds = getDescendantTeamIds(team.id, teams);
+                    const validParentTeams = teams.filter(
+                      (t) => t.id !== team.id && !descendantIds.has(t.id)
+                    );
 
                     return (
                       <div
@@ -1014,13 +1108,11 @@ export function WorkspaceSettingsModal({
                                   className="rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-[#2A323D] px-2 py-1 text-[11px] text-slate-800 dark:text-slate-100 focus:border-[#C59B27] focus:outline-none"
                                 >
                                   <option value="">Top-level</option>
-                                  {teams
-                                    .filter((t) => t.id !== team.id)
-                                    .map((t) => (
-                                      <option key={t.id} value={t.id}>
-                                        Parent: {t.name}
-                                      </option>
-                                    ))}
+                                  {validParentTeams.map((t) => (
+                                    <option key={t.id} value={t.id}>
+                                      Parent: {t.name}
+                                    </option>
+                                  ))}
                                 </select>
                                 <select
                                   aria-label={`Leader for ${team.name}`}
@@ -1040,15 +1132,16 @@ export function WorkspaceSettingsModal({
                                     </option>
                                   ))}
                                 </select>
-                                <button
-                                  type="button"
-                                  disabled={busy}
-                                  title="Delete team"
-                                  onClick={() => void handleDeleteTeam(team.id)}
-                                  className="rounded-md p-1 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40"
-                                >
-                                  <Trash2 className="h-3.5 w-3.5" />
-                                </button>
+                                <ConfirmAction
+                                  compact
+                                  busy={busy}
+                                  confirmLabel="Delete"
+                                  onConfirm={() => handleDeleteTeam(team.id)}
+                                  triggerTitle={`Delete team ${team.name}`}
+                                  triggerAriaLabel={`Delete team ${team.name}`}
+                                  triggerClassName="rounded-md p-1 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 disabled:opacity-50"
+                                  triggerLabel={<Trash2 className="h-3.5 w-3.5" />}
+                                />
                               </>
                             ) : (
                               team.leader_user_id && (
@@ -1115,6 +1208,12 @@ export function WorkspaceSettingsModal({
                                               [draftKey]: e.target.value,
                                             }))
                                           }
+                                          onKeyDown={(e) => {
+                                            if (e.key === 'Enter') {
+                                              e.preventDefault();
+                                              e.currentTarget.blur();
+                                            }
+                                          }}
                                           onBlur={() => {
                                             const trimmed = draftRole.trim();
                                             if (
@@ -1155,20 +1254,23 @@ export function WorkspaceSettingsModal({
                                     {canManageRoster &&
                                       (canEditRoles ||
                                         team.leader_user_id !== tm.user_id) && (
-                                        <button
-                                          type="button"
-                                          disabled={busy}
-                                          onClick={() =>
-                                            void handleRemoveTeamMember(
+                                        <ConfirmAction
+                                          compact
+                                          busy={busy}
+                                          confirmLabel="Remove"
+                                          onConfirm={() =>
+                                            handleRemoveTeamMember(
                                               team.id,
                                               tm.user_id
                                             )
                                           }
-                                          className="text-slate-400 hover:text-red-500"
-                                          title={`Remove ${tm.display_name} from ${team.name}`}
-                                        >
-                                          <X className="h-3.5 w-3.5" />
-                                        </button>
+                                          triggerTitle={`Remove ${tm.display_name} from ${team.name}`}
+                                          triggerAriaLabel={`Remove ${tm.display_name} from ${team.name}`}
+                                          triggerClassName="text-slate-400 hover:text-red-500 disabled:opacity-40"
+                                          triggerLabel={
+                                            <X className="h-3.5 w-3.5" />
+                                          }
+                                        />
                                       )}
                                   </div>
                                 </div>
@@ -1301,6 +1403,12 @@ export function WorkspaceSettingsModal({
                                 [cat.id]: e.target.value,
                               }))
                             }
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') {
+                                e.preventDefault();
+                                e.currentTarget.blur();
+                              }
+                            }}
                             onBlur={() => {
                               const trimmed = (
                                 catNameDrafts[cat.id] ?? cat.name
@@ -1339,15 +1447,16 @@ export function WorkspaceSettingsModal({
                               </option>
                             ))}
                           </select>
-                          <button
-                            type="button"
-                            disabled={busy}
-                            title="Delete category"
-                            onClick={() => void handleDeleteCategory(cat.id)}
-                            className="rounded-md p-1 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40"
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                          </button>
+                          <ConfirmAction
+                            compact
+                            busy={busy}
+                            confirmLabel="Delete"
+                            onConfirm={() => handleDeleteCategory(cat.id)}
+                            triggerTitle={`Delete category ${cat.name}`}
+                            triggerAriaLabel={`Delete category ${cat.name}`}
+                            triggerClassName="rounded-md p-1 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 disabled:opacity-40"
+                            triggerLabel={<Trash2 className="h-3.5 w-3.5" />}
+                          />
                         </div>
                       )}
                     </div>
@@ -1530,15 +1639,16 @@ export function WorkspaceSettingsModal({
                         ))}
 
                         {isOrgAdmin && !it.is_system && (
-                          <button
-                            type="button"
-                            disabled={busy}
-                            title="Delete custom card type (must be unused)"
-                            onClick={() => void handleDeleteItemType(it.id)}
-                            className="rounded p-1 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40"
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                          </button>
+                          <ConfirmAction
+                            compact
+                            busy={busy}
+                            confirmLabel="Delete"
+                            onConfirm={() => handleDeleteItemType(it.id)}
+                            triggerTitle="Delete custom card type (must be unused)"
+                            triggerAriaLabel={`Delete card type ${it.label}`}
+                            triggerClassName="rounded p-1 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 disabled:opacity-40"
+                            triggerLabel={<Trash2 className="h-3.5 w-3.5" />}
+                          />
                         )}
                       </div>
                     </div>
@@ -1594,6 +1704,11 @@ export function WorkspaceSettingsModal({
                 </div>
               )}
 
+              {loadingPrefs && prefs.length === 0 ? (
+                <p className="py-8 text-center text-xs text-slate-400">
+                  Loading notification preferences…
+                </p>
+              ) : (
               <div className="divide-y divide-slate-200 dark:divide-slate-700 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#F8F9FA] dark:bg-[#1E242B]">
                 {prefs.map((p) => {
                   const meta = EVENT_DESCRIPTIONS[p.event_type];
@@ -1614,13 +1729,28 @@ export function WorkspaceSettingsModal({
                       <div className="flex items-center gap-4 text-[11px]">
                         {(
                           [
-                            { field: 'in_app_enabled', label: 'In-App' },
-                            { field: 'email_enabled', label: 'Email' },
-                            { field: 'chat_enabled', label: 'Chat' },
+                            {
+                              field: 'in_app_enabled',
+                              label: 'In-App',
+                              title: 'Show inside the Ashlar notifications bell',
+                            },
+                            {
+                              field: 'email_enabled',
+                              label: 'Email',
+                              title:
+                                'Send email when SMTP is configured on the server',
+                            },
+                            {
+                              field: 'chat_enabled',
+                              label: 'Chat / Outbound',
+                              title:
+                                'Preference flag for external chat channels (Discord/Slack webhooks configured in Integrations)',
+                            },
                           ] as const
-                        ).map(({ field, label }) => (
+                        ).map(({ field, label, title }) => (
                           <label
                             key={field}
+                            title={title}
                             className="inline-flex items-center gap-1.5 cursor-pointer select-none text-slate-700 dark:text-slate-300"
                           >
                             <input
@@ -1644,10 +1774,10 @@ export function WorkspaceSettingsModal({
                   );
                 })}
               </div>
+              )}
             </div>
           )}
         </div>
-      </div>
-    </div>
+    </ModalShell>
   );
 }

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Plus, RefreshCw, X } from 'lucide-react';
 import { api, ApiError } from './api';
 import { AshlarIcon } from './components/AshlarIcon';
 import { AuthScreen } from './components/AuthScreen';
@@ -13,9 +14,15 @@ import { BoardSettingsModal } from './components/BoardSettingsModal';
 import { BoardView } from './components/BoardView';
 import { DemoBanner } from './components/DemoBanner';
 import { ItemModal, type ItemFormValues } from './components/ItemModal';
+import {
+  hasOpenOverlay,
+  ModalCloseButton,
+  ModalShell,
+} from './components/ModalShell';
 import { ReleaseNotesModal } from './components/ReleaseNotesModal';
 import { SprintManagerModal } from './components/SprintManagerModal';
 import { TeamTriageDrawer } from './components/TeamTriageDrawer';
+import { useToast } from './components/ToastProvider';
 import { TopBar, type CreateBoardInput } from './components/TopBar';
 import { TriageDrawer } from './components/TriageDrawer';
 import {
@@ -40,6 +47,13 @@ import type {
 } from './types';
 
 const DEMO_USER_EMAIL = 'ashlar@example.com';
+const NOTIF_FOCUS_THROTTLE_MS = 30_000;
+
+interface DeepLinkTarget {
+  boardId: string | null;
+  itemId: string | null;
+  discussion: string | null;
+}
 
 function applyOptimisticMove(
   state: BoardStateResponse,
@@ -83,6 +97,14 @@ function readInviteTokenFromUrl(): string | null {
   return tok && tok.trim() ? tok.trim() : null;
 }
 
+function readDeepLinkFromUrl(): DeepLinkTarget {
+  const params = new URLSearchParams(window.location.search);
+  const boardId = params.get('board')?.trim() || null;
+  const itemId = params.get('item')?.trim() || null;
+  const discussion = params.get('discussion')?.trim() || null;
+  return { boardId, itemId, discussion };
+}
+
 function clearInviteQueryParam() {
   const url = new URL(window.location.href);
   if (url.searchParams.has('invite')) {
@@ -91,15 +113,43 @@ function clearInviteQueryParam() {
   }
 }
 
+function clearWorkspaceQueryParams() {
+  const url = new URL(window.location.href);
+  let changed = false;
+  for (const key of ['board', 'item', 'discussion']) {
+    if (url.searchParams.has(key)) {
+      url.searchParams.delete(key);
+      changed = true;
+    }
+  }
+  if (changed) {
+    window.history.replaceState({}, '', url.pathname + url.search);
+  }
+}
+
 export default function App() {
   const { preference: theme, setPreference: setTheme } = useTheme();
+  const { pushToast } = useToast();
   const searchInputRef = useRef<HTMLInputElement>(null);
+  const pendingDeepLinkRef = useRef<DeepLinkTarget | null>(
+    readDeepLinkFromUrl()
+  );
+  const lastNotifRefreshRef = useRef<number>(0);
+  const moveSeqRef = useRef<number>(0);
+  const [createBoardOpenSignal, setCreateBoardOpenSignal] = useState(0);
 
   const [inviteToken, setInviteToken] = useState<string | null>(() =>
     readInviteTokenFromUrl()
   );
+  const [acceptingInvite, setAcceptingInvite] = useState(false);
   const [auth, setAuth] = useState<AuthResponse | null>(null);
+  const authRef = useRef<AuthResponse | null>(null);
+  authRef.current = auth;
+
   const [loadingAuth, setLoadingAuth] = useState(true);
+  const [bootError, setBootError] = useState<string | null>(null);
+  const [workspaceLoadFailed, setWorkspaceLoadFailed] = useState(false);
+  const [urlSyncReady, setUrlSyncReady] = useState(false);
 
   const [orgs, setOrgs] = useState<OrganizationMembership[]>([]);
   const [orgMembers, setOrgMembers] = useState<OrgMember[]>([]);
@@ -128,6 +178,9 @@ export default function App() {
   const [teamTriageOpen, setTeamTriageOpen] = useState(false);
   const [sprintManagerOpen, setSprintManagerOpen] = useState(false);
   const [discussionOpen, setDiscussionOpen] = useState(false);
+  const [focusDiscussionMessageId, setFocusDiscussionMessageId] = useState<
+    string | null
+  >(null);
   const [boardSettingsOpen, setBoardSettingsOpen] = useState(false);
   const [releaseNotesOpen, setReleaseNotesOpen] = useState(false);
   const [workspaceSettingsOpen, setWorkspaceSettingsOpen] = useState(false);
@@ -138,7 +191,26 @@ export default function App() {
   const [resettingDemo, setResettingDemo] = useState(false);
   const [switchingDemoUser, setSwitchingDemoUser] = useState(false);
 
-  const isDemoMode = Boolean(auth?.demo_mode) || auth?.user.email === DEMO_USER_EMAIL;
+  const isDemoMode =
+    Boolean(auth?.demo_mode) || auth?.user.email === DEMO_USER_EMAIL;
+
+  const refreshNotifications = useCallback(async () => {
+    try {
+      const notifRes = await api.listNotifications(false);
+      setNotifications(notifRes.notifications);
+      setUnreadNotifications(notifRes.unread_count);
+      lastNotifRefreshRef.current = Date.now();
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        return;
+      }
+      setError(
+        err instanceof ApiError
+          ? err.message
+          : 'Failed to refresh notifications'
+      );
+    }
+  }, []);
 
   const loadOrgContext = useCallback(async () => {
     const [orgList, memberList, teamList, catList, typeList, notifRes] =
@@ -157,6 +229,7 @@ export default function App() {
     setOrgItemTypes(typeList);
     setNotifications(notifRes.notifications);
     setUnreadNotifications(notifRes.unread_count);
+    lastNotifRefreshRef.current = Date.now();
   }, []);
 
   const loadBurndownForSprint = useCallback(async (sprintId: string | null) => {
@@ -177,7 +250,7 @@ export default function App() {
       boardId: string,
       preferredSprintId?: string,
       includeArchived = false
-    ) => {
+    ): Promise<BoardStateResponse> => {
       const [state, sprintList] = await Promise.all([
         api.getBoardState(boardId, includeArchived),
         api.listSprints(boardId),
@@ -206,6 +279,7 @@ export default function App() {
         setBurndown(null);
         setShowBurndown(false);
       }
+      return state;
     },
     [loadBurndownForSprint]
   );
@@ -237,11 +311,47 @@ export default function App() {
     loadOrgContext,
   ]);
 
+  const openItemWithArchivedFallback = useCallback(
+    async (
+      targetBoardId: string,
+      targetItemId: string,
+      currentState: BoardStateResponse | null
+    ): Promise<boolean> => {
+      let found = currentState?.items.find((i) => i.id === targetItemId);
+      if (!found) {
+        try {
+          const withArchived = await api.getBoardState(targetBoardId, true);
+          found = withArchived.items.find((i) => i.id === targetItemId);
+          if (found) {
+            setBoardState(withArchived);
+            if (found.archived_at) {
+              setFilters((prev) => ({ ...prev, includeArchived: true }));
+            }
+          }
+        } catch {
+          // Handled by false return below
+        }
+      }
+      if (found) {
+        setEditingItem(found);
+        setModalColumnId(found.column_id);
+        setItemModalOpen(true);
+        return true;
+      }
+      return false;
+    },
+    []
+  );
+
   const loadWorkspace = useCallback(
     async (
       preferredBoardId?: string,
       sessionOverride?: { userId: string; role: string }
-    ) => {
+    ): Promise<{
+      boards: Board[];
+      activeBoardId: string | null;
+      boardState: BoardStateResponse | null;
+    }> => {
       const [
         list,
         orgList,
@@ -267,6 +377,8 @@ export default function App() {
       setOrgItemTypes(typeList);
       setNotifications(notifRes.notifications);
       setUnreadNotifications(notifRes.unread_count);
+      lastNotifRefreshRef.current = Date.now();
+      setWorkspaceLoadFailed(false);
 
       const selected =
         (preferredBoardId && list.find((b) => b.id === preferredBoardId)?.id) ||
@@ -276,8 +388,8 @@ export default function App() {
 
       // Automatically enable calm "My Focus" filtering for non-admin team members
       // so artists/engineers land straight on their own & team's cards (toggleable in 1 click).
-      const activeUserId = sessionOverride?.userId ?? auth?.user.id;
-      const activeRole = sessionOverride?.role ?? auth?.role;
+      const activeUserId = sessionOverride?.userId ?? authRef.current?.user.id;
+      const activeRole = sessionOverride?.role ?? authRef.current?.role;
       const belongsToTeam =
         Boolean(activeUserId) &&
         teamList.some((t) =>
@@ -286,47 +398,170 @@ export default function App() {
       const autoFocus = activeRole === 'member' && belongsToTeam;
       setFilters({ ...EMPTY_FILTERS, myFocus: autoFocus });
 
+      let loadedState: BoardStateResponse | null = null;
       if (selected) {
-        await loadBoardData(selected, '', false);
+        loadedState = await loadBoardData(selected, '', false);
       } else {
         setBoardState(null);
         setSprints([]);
         setBurndown(null);
       }
+      return { boards: list, activeBoardId: selected, boardState: loadedState };
     },
-    [loadBoardData, auth?.user.id, auth?.role]
+    [loadBoardData]
   );
 
-  useEffect(() => {
-    api
-      .me()
-      .then(async (session) => {
-        let activeSession = session;
-        const pendingInvite = readInviteTokenFromUrl();
-        if (pendingInvite) {
-          try {
-            activeSession = await api.acceptInvite({ token: pendingInvite });
-            clearInviteQueryParam();
-            setInviteToken(null);
-          } catch (err) {
-            setError(
-              err instanceof ApiError
-                ? err.message
-                : 'Could not accept organization invite'
-            );
-          }
-        }
-        setAuth(activeSession);
-        await loadWorkspace(undefined, {
-          userId: activeSession.user.id,
-          role: activeSession.role,
+  const consumePendingDeepLink = useCallback(
+    async (
+      loadedBoardId: string | null,
+      loadedState: BoardStateResponse | null
+    ) => {
+      const deepLink = pendingDeepLinkRef.current;
+      pendingDeepLinkRef.current = null;
+      if (!deepLink || !loadedBoardId) {
+        setUrlSyncReady(true);
+        return;
+      }
+
+      if (deepLink.boardId && deepLink.boardId !== loadedBoardId) {
+        pushToast({
+          title: 'Linked board unavailable',
+          description:
+            'You may not have access to that board in this workspace.',
+          tone: 'info',
         });
-      })
-      .catch(() => {
+        setUrlSyncReady(true);
+        return;
+      }
+
+      if (deepLink.itemId) {
+        const opened = await openItemWithArchivedFallback(
+          loadedBoardId,
+          deepLink.itemId,
+          loadedState
+        );
+        if (!opened) {
+          pushToast({
+            title: 'Linked card not found',
+            description: 'The card may have been deleted or moved.',
+            tone: 'info',
+          });
+        }
+      } else if (deepLink.discussion) {
+        const msgId =
+          deepLink.discussion !== '1' && deepLink.discussion !== 'true'
+            ? deepLink.discussion
+            : null;
+        setFocusDiscussionMessageId(msgId);
+        setDiscussionOpen(true);
+      }
+      setUrlSyncReady(true);
+    },
+    [openItemWithArchivedFallback, pushToast]
+  );
+
+  const bootstrapSession = useCallback(async () => {
+    setLoadingAuth(true);
+    setBootError(null);
+    setWorkspaceLoadFailed(false);
+    try {
+      const session = await api.me();
+      setAuth(session);
+      const preferredBoard =
+        pendingDeepLinkRef.current?.boardId ?? session.default_board_id;
+      try {
+        const loaded = await loadWorkspace(preferredBoard, {
+          userId: session.user.id,
+          role: session.role,
+        });
+        await consumePendingDeepLink(loaded.activeBoardId, loaded.boardState);
+      } catch (loadErr) {
+        if (loadErr instanceof ApiError && loadErr.status === 401) {
+          setAuth(null);
+        } else {
+          setWorkspaceLoadFailed(true);
+          setError(
+            loadErr instanceof ApiError
+              ? loadErr.message
+              : 'Unable to load workspace data. Please retry.'
+          );
+          setUrlSyncReady(true);
+        }
+      }
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
         setAuth(null);
-      })
-      .finally(() => setLoadingAuth(false));
-  }, [loadWorkspace]);
+      } else {
+        setAuth(null);
+        setBootError(
+          err instanceof ApiError
+            ? err.message
+            : 'Unable to reach server. Please check your connection and retry.'
+        );
+      }
+    } finally {
+      setLoadingAuth(false);
+    }
+  }, [loadWorkspace, consumePendingDeepLink]);
+
+  // Mount-only bootstrap: never re-fires when auth state updates.
+  const bootedRef = useRef(false);
+  useEffect(() => {
+    if (bootedRef.current) return;
+    bootedRef.current = true;
+    void bootstrapSession();
+  }, [bootstrapSession]);
+
+  // Keep URL query parameters synchronized with active board, card, and discussion state.
+  useEffect(() => {
+    if (!auth || !urlSyncReady) return;
+    const url = new URL(window.location.href);
+    const params = new URLSearchParams();
+    if (inviteToken) {
+      params.set('invite', inviteToken);
+    }
+    if (activeBoardId) {
+      params.set('board', activeBoardId);
+    }
+    if (itemModalOpen && editingItem) {
+      params.set('item', editingItem.id);
+    } else if (discussionOpen) {
+      params.set('discussion', focusDiscussionMessageId ?? '1');
+    }
+    const nextSearch = params.toString() ? `?${params.toString()}` : '';
+    const nextUrl = `${url.pathname}${nextSearch}`;
+    const currentUrl = `${window.location.pathname}${window.location.search}`;
+    if (nextUrl !== currentUrl) {
+      window.history.replaceState({}, '', nextUrl);
+    }
+  }, [
+    auth,
+    urlSyncReady,
+    inviteToken,
+    activeBoardId,
+    itemModalOpen,
+    editingItem,
+    discussionOpen,
+    focusDiscussionMessageId,
+  ]);
+
+  // Refresh notifications gently on window focus / tab visibility (throttled >= 30s).
+  useEffect(() => {
+    if (!auth) return;
+    const maybeRefresh = () => {
+      if (document.visibilityState === 'hidden') return;
+      if (Date.now() - lastNotifRefreshRef.current < NOTIF_FOCUS_THROTTLE_MS) {
+        return;
+      }
+      void refreshNotifications();
+    };
+    window.addEventListener('focus', maybeRefresh);
+    document.addEventListener('visibilitychange', maybeRefresh);
+    return () => {
+      window.removeEventListener('focus', maybeRefresh);
+      document.removeEventListener('visibilitychange', maybeRefresh);
+    };
+  }, [auth, refreshNotifications]);
 
   // Keyboard shortcuts: 'N' for New Card, '/' to focus Board Filter search
   useEffect(() => {
@@ -336,6 +571,7 @@ export default function App() {
         e.metaKey ||
         e.ctrlKey ||
         e.altKey ||
+        hasOpenOverlay() ||
         itemModalOpen ||
         triageOpen ||
         teamTriageOpen ||
@@ -481,18 +717,114 @@ export default function App() {
     return sprints.find((s) => s.status === 'active')?.id ?? null;
   }, [selectedSprintId, sprints]);
 
-  async function handleAuthenticated(session: AuthResponse) {
+  async function handleAuthenticated(
+    session: AuthResponse,
+    inviteError?: string | null
+  ) {
     setAuth(session);
+    setBootError(null);
+    setError(inviteError ?? null);
+    if (inviteError) {
+      pushToast({
+        title: 'Invite could not be accepted',
+        description: inviteError,
+        tone: 'error',
+      });
+    }
+    const preferredBoard =
+      pendingDeepLinkRef.current?.boardId ?? session.default_board_id;
+    try {
+      const loaded = await loadWorkspace(preferredBoard, {
+        userId: session.user.id,
+        role: session.role,
+      });
+      await consumePendingDeepLink(loaded.activeBoardId, loaded.boardState);
+    } catch (err) {
+      setWorkspaceLoadFailed(true);
+      setError(
+        err instanceof ApiError
+          ? err.message
+          : 'Unable to load workspace data. Please retry.'
+      );
+      setUrlSyncReady(true);
+    }
+  }
+
+  async function handleAcceptPendingInvite() {
+    if (!inviteToken) return;
+    setAcceptingInvite(true);
     setError(null);
-    await loadWorkspace(session.default_board_id, {
-      userId: session.user.id,
-      role: session.role,
-    });
+    try {
+      const updatedSession = await api.acceptInvite({ token: inviteToken });
+      clearInviteQueryParam();
+      setInviteToken(null);
+      setAuth(updatedSession);
+      await loadWorkspace(updatedSession.default_board_id, {
+        userId: updatedSession.user.id,
+        role: updatedSession.role,
+      });
+      pushToast({
+        title: 'Joined workspace',
+        description: `Switched to ${updatedSession.organization.name}.`,
+        tone: 'success',
+      });
+    } catch (err) {
+      const msg =
+        err instanceof ApiError
+          ? err.message
+          : 'Could not accept organization invite';
+      setError(msg);
+      pushToast({
+        title: 'Could not accept invite',
+        description: msg,
+        tone: 'error',
+      });
+      clearInviteQueryParam();
+      setInviteToken(null);
+    } finally {
+      setAcceptingInvite(false);
+    }
+  }
+
+  function handleDismissPendingInvite() {
+    clearInviteQueryParam();
+    setInviteToken(null);
+  }
+
+  async function handleRetryWorkspaceLoad() {
+    if (!auth) return;
+    setError(null);
+    try {
+      const loaded = await loadWorkspace(
+        activeBoardId ?? auth.default_board_id,
+        {
+          userId: auth.user.id,
+          role: auth.role,
+        }
+      );
+      await consumePendingDeepLink(loaded.activeBoardId, loaded.boardState);
+    } catch (err) {
+      setWorkspaceLoadFailed(true);
+      setError(
+        err instanceof ApiError
+          ? err.message
+          : 'Unable to load workspace data. Please retry.'
+      );
+    }
   }
 
   async function handleLogout() {
-    await api.logout();
+    try {
+      await api.logout();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Failed to sign out');
+      return;
+    }
     setAuth(null);
+    setError(null);
+    setWorkspaceLoadFailed(false);
+    setUrlSyncReady(false);
+    clearWorkspaceQueryParams();
     setOrgs([]);
     setOrgMembers([]);
     setTeams([]);
@@ -506,10 +838,13 @@ export default function App() {
     setSprints([]);
     setBurndown(null);
     setShowBurndown(false);
+    setItemModalOpen(false);
+    setEditingItem(null);
     setTriageOpen(false);
     setTeamTriageOpen(false);
     setSprintManagerOpen(false);
     setDiscussionOpen(false);
+    setFocusDiscussionMessageId(null);
     setBoardSettingsOpen(false);
     setReleaseNotesOpen(false);
     setWorkspaceSettingsOpen(false);
@@ -536,10 +871,12 @@ export default function App() {
     setSwitchingDemoUser(true);
     setError(null);
     setItemModalOpen(false);
+    setEditingItem(null);
     setBoardSettingsOpen(false);
     setWorkspaceSettingsOpen(false);
     setTeamTriageOpen(false);
     setDiscussionOpen(false);
+    setFocusDiscussionMessageId(null);
     setTriageOpen(false);
     try {
       const switched = await api.switchDemoUser(userId);
@@ -568,6 +905,10 @@ export default function App() {
         undefined,
         auth ? { userId: auth.user.id, role: auth.role } : undefined
       );
+      pushToast({
+        title: 'Demo workspace reset',
+        tone: 'success',
+      });
     } catch (err) {
       setError(
         err instanceof ApiError ? err.message : 'Failed to reset demo workspace'
@@ -577,16 +918,20 @@ export default function App() {
     }
   }
 
-  async function handleSelectBoard(boardId: string) {
+  async function handleSelectBoard(
+    boardId: string
+  ): Promise<BoardStateResponse | null> {
     setActiveBoardId(boardId);
     setError(null);
     setShowBurndown(false);
+    setFocusDiscussionMessageId(null);
     const keepFocus = auth?.role === 'member' && userTeamIds.size > 0;
     setFilters({ ...EMPTY_FILTERS, myFocus: keepFocus });
     try {
-      await loadBoardData(boardId, '', false);
+      return await loadBoardData(boardId, '', false);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Failed to load board');
+      return null;
     }
   }
 
@@ -615,12 +960,22 @@ export default function App() {
       sprints.find((s) => s.status === 'active')?.id ||
       sprints[0]?.id ||
       null;
-    await loadBurndownForSprint(chartTarget);
+    try {
+      await loadBurndownForSprint(chartTarget);
+    } catch (err) {
+      setError(
+        err instanceof ApiError ? err.message : 'Failed to load sprint burndown'
+      );
+    }
   }
 
   async function handleCreateBoard(payload: CreateBoardInput) {
     const created = await api.createBoard(payload);
     await loadWorkspace(created.id);
+    pushToast({
+      title: `Created board "${created.name}"`,
+      tone: 'success',
+    });
   }
 
   async function handleToggleGamification(enabled: boolean) {
@@ -646,12 +1001,38 @@ export default function App() {
     }
   }
 
+  async function handleResetAllFilters() {
+    const hadArchived = filters.includeArchived;
+    setFilters(EMPTY_FILTERS);
+    if (selectedSprintId) {
+      setSelectedSprintId('');
+      const chartTarget =
+        sprints.find((s) => s.status === 'active')?.id ||
+        sprints[0]?.id ||
+        null;
+      void loadBurndownForSprint(chartTarget);
+    }
+    if (hadArchived && activeBoardId) {
+      try {
+        const state = await api.getBoardState(activeBoardId, false);
+        setBoardState(state);
+      } catch (err) {
+        setError(
+          err instanceof ApiError ? err.message : 'Failed to reload board'
+        );
+      }
+    }
+  }
+
   async function handleMoveItem(
     itemId: string,
     targetColumnId: string,
     targetPosition: number
   ) {
     if (!boardState || !activeBoardId) return;
+    const seq = ++moveSeqRef.current;
+    const targetBoardId = activeBoardId;
+    const includeArchived = filters.includeArchived;
     const previous = boardState;
     setBoardState(
       applyOptimisticMove(boardState, itemId, targetColumnId, targetPosition)
@@ -661,9 +1042,23 @@ export default function App() {
         target_column_id: targetColumnId,
         target_position: targetPosition,
       });
-      await refreshActiveBoard();
+      const chartSprintId =
+        selectedSprintId ||
+        sprints.find((s) => s.status === 'active')?.id ||
+        sprints[0]?.id ||
+        null;
+      const [freshState] = await Promise.all([
+        api.getBoardState(targetBoardId, includeArchived),
+        chartSprintId ? loadBurndownForSprint(chartSprintId) : Promise.resolve(),
+        refreshNotifications(),
+      ]);
+      if (moveSeqRef.current === seq) {
+        setBoardState(freshState);
+      }
     } catch (err) {
-      setBoardState(previous);
+      if (moveSeqRef.current === seq) {
+        setBoardState(previous);
+      }
       setError(err instanceof ApiError ? err.message : 'Failed to move card');
     }
   }
@@ -688,6 +1083,16 @@ export default function App() {
         due_date: values.due_date,
         custom_fields: values.custom_fields,
       });
+      if (values.column_id && values.column_id !== editingItem.column_id) {
+        const targetCount = (boardState?.items ?? []).filter(
+          (i) => i.column_id === values.column_id && i.id !== editingItem.id
+        ).length;
+        await api.moveItem(editingItem.id, {
+          target_column_id: values.column_id,
+          target_position: targetCount,
+        });
+      }
+      pushToast({ title: 'Card updated', tone: 'success' });
     } else {
       await api.createItem(activeBoardId, {
         column_id: values.column_id || undefined,
@@ -707,61 +1112,117 @@ export default function App() {
         due_date: values.due_date,
         custom_fields: values.custom_fields,
       });
+      pushToast({ title: 'Card created', tone: 'success' });
     }
     await refreshActiveBoard();
   }
 
   async function handleArchiveToggle(item: Item) {
-    if (item.archived_at) {
-      await api.restoreItem(item.id);
-    } else {
-      await api.archiveItem(item.id);
+    try {
+      if (item.archived_at) {
+        await api.restoreItem(item.id);
+        pushToast({ title: 'Card restored', tone: 'success' });
+      } else {
+        await api.archiveItem(item.id);
+        pushToast({ title: 'Card archived', tone: 'info' });
+      }
+      await refreshActiveBoard();
+    } catch (err) {
+      setError(
+        err instanceof ApiError
+          ? err.message
+          : 'Failed to update archive state'
+      );
+      throw err;
     }
-    await refreshActiveBoard();
   }
 
   async function handleDeleteItem(item: Item) {
-    await api.deleteItem(item.id);
-    await refreshActiveBoard();
+    try {
+      await api.deleteItem(item.id);
+      await refreshActiveBoard();
+      pushToast({ title: 'Card deleted', tone: 'info' });
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Failed to delete card');
+      throw err;
+    }
   }
 
   async function handleMarkNotificationRead(id: string) {
-    await api.markNotificationRead(id);
-    await loadOrgContext();
+    try {
+      await api.markNotificationRead(id);
+      await refreshNotifications();
+    } catch (err) {
+      setError(
+        err instanceof ApiError
+          ? err.message
+          : 'Failed to mark notification read'
+      );
+    }
   }
 
   async function handleMarkAllNotificationsRead() {
-    await api.markAllNotificationsRead();
-    await loadOrgContext();
+    try {
+      await api.markAllNotificationsRead();
+      await refreshNotifications();
+    } catch (err) {
+      setError(
+        err instanceof ApiError
+          ? err.message
+          : 'Failed to mark notifications read'
+      );
+    }
   }
 
-  function handleNavigateNotification(notification: NotificationRecord) {
+  async function handleNavigateNotification(notification: NotificationRecord) {
     if (notification.event_type === 'team.task_unassigned') {
       setTeamTriageOpen(true);
       return;
     }
+    if (notification.event_type === 'team.leader_assigned') {
+      setWorkspaceSettingsTab('teams');
+      setWorkspaceSettingsOpen(true);
+      return;
+    }
+
     const targetBoardId =
       typeof notification.payload.board_id === 'string'
         ? notification.payload.board_id
-        : null;
+        : activeBoardId;
+
+    let resolvedState = boardState;
     if (targetBoardId && targetBoardId !== activeBoardId) {
-      void handleSelectBoard(targetBoardId);
+      resolvedState = await handleSelectBoard(targetBoardId);
     }
+
+    const payloadMsgId =
+      typeof notification.payload.board_message_id === 'string'
+        ? notification.payload.board_message_id
+        : null;
+
     if (
       notification.event_type === 'board.message_posted' ||
       (notification.event_type === 'item.mentioned' &&
         !notification.item_id &&
-        typeof notification.payload.board_message_id === 'string')
+        payloadMsgId)
     ) {
+      setFocusDiscussionMessageId(payloadMsgId);
       setDiscussionOpen(true);
       return;
     }
-    if (notification.item_id && boardState) {
-      const found = boardState.items.find((i) => i.id === notification.item_id);
-      if (found) {
-        setEditingItem(found);
-        setModalColumnId(found.column_id);
-        setItemModalOpen(true);
+
+    if (notification.item_id && targetBoardId) {
+      const opened = await openItemWithArchivedFallback(
+        targetBoardId,
+        notification.item_id,
+        resolvedState
+      );
+      if (!opened) {
+        pushToast({
+          title: 'Card unavailable',
+          description: 'This card may have been deleted or moved.',
+          tone: 'info',
+        });
       }
     }
   }
@@ -779,6 +1240,8 @@ export default function App() {
     return (
       <AuthScreen
         inviteToken={inviteToken}
+        bootError={bootError}
+        onRetryBoot={() => void bootstrapSession()}
         onAuthenticated={handleAuthenticated}
         onClearInvite={() => {
           clearInviteQueryParam();
@@ -815,7 +1278,7 @@ export default function App() {
         teamTriageCount={totalTeamTriageCount}
         notifications={notifications}
         unreadNotifications={unreadNotifications}
-        onSelectBoard={handleSelectBoard}
+        onSelectBoard={(boardId) => void handleSelectBoard(boardId)}
         onCreateBoard={handleCreateBoard}
         onSwitchOrg={handleSwitchOrg}
         onOpenNewItem={() => {
@@ -832,16 +1295,41 @@ export default function App() {
         }}
         onMarkNotificationRead={handleMarkNotificationRead}
         onMarkAllNotificationsRead={handleMarkAllNotificationsRead}
-        onNavigateNotification={handleNavigateNotification}
+        onRefreshNotifications={refreshNotifications}
+        onNavigateNotification={(n) => void handleNavigateNotification(n)}
         theme={theme}
         onChangeTheme={setTheme}
         onLogout={handleLogout}
+        createBoardOpenSignal={createBoardOpenSignal}
       />
 
       {error && (
         <div className="mx-auto max-w-[1600px] px-4 sm:px-6 pt-4">
-          <div className="rounded-lg border border-red-300 dark:border-red-700/70 bg-red-50 dark:bg-red-950/40 px-3.5 py-2 text-xs text-red-700 dark:text-red-300">
-            {error}
+          <div
+            role="alert"
+            className="flex items-center justify-between gap-3 rounded-lg border border-red-300 dark:border-red-700/70 bg-red-50 dark:bg-red-950/40 px-3.5 py-2 text-xs text-red-700 dark:text-red-300"
+          >
+            <span className="min-w-0 flex-1">{error}</span>
+            <div className="flex items-center gap-2 shrink-0">
+              {workspaceLoadFailed && (
+                <button
+                  type="button"
+                  onClick={() => void handleRetryWorkspaceLoad()}
+                  className="inline-flex items-center gap-1 rounded-md border border-red-400/70 dark:border-red-600/70 bg-white/80 dark:bg-red-950/60 px-2 py-0.5 font-semibold hover:bg-red-100 dark:hover:bg-red-900/50"
+                >
+                  <RefreshCw className="h-3 w-3" />
+                  Retry
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setError(null)}
+                aria-label="Dismiss error"
+                className="rounded p-0.5 text-red-500 hover:bg-red-100 dark:hover:bg-red-900/50"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
           </div>
         </div>
       )}
@@ -860,13 +1348,17 @@ export default function App() {
             onSelectSprint={(id) => void handleSelectSprint(id)}
             onToggleBurndown={() => setShowBurndown((prev) => !prev)}
             onOpenSprintManager={() => setSprintManagerOpen(true)}
-            onOpenDiscussion={() => setDiscussionOpen(true)}
+            onOpenDiscussion={() => {
+              setFocusDiscussionMessageId(null);
+              setDiscussionOpen(true);
+            }}
             onOpenReleaseNotes={() => setReleaseNotesOpen(true)}
             onOpenSettings={() => setBoardSettingsOpen(true)}
             onToggleGamification={handleToggleGamification}
           />
           <BoardFilterBar
             filters={filters}
+            selectedSprintId={selectedSprintId}
             itemTypes={boardState.item_types ?? orgItemTypes}
             teams={teams}
             userTeamNames={userTeamNames}
@@ -874,6 +1366,7 @@ export default function App() {
             buildVersions={buildVersions}
             searchInputRef={searchInputRef}
             onChange={(next) => void handleFiltersChange(next)}
+            onClearAll={() => void handleResetAllFilters()}
           />
           <BoardView
             boardState={filteredBoardState}
@@ -891,13 +1384,74 @@ export default function App() {
               setModalColumnId(item.column_id);
               setItemModalOpen(true);
             }}
+            onResetFilters={() => void handleResetAllFilters()}
           />
         </>
       ) : (
-        <div className="p-8 text-center text-sm text-slate-500 dark:text-slate-400">
-          Select or create a board to get started.
+        <div className="mx-auto max-w-md px-6 py-16 text-center space-y-4">
+          <p className="text-sm text-slate-500 dark:text-slate-400">
+            {workspaceLoadFailed
+              ? 'Could not load boards. Use Retry above to try again.'
+              : 'No boards yet. Create your first board to get started.'}
+          </p>
+          {!workspaceLoadFailed && (
+            <button
+              type="button"
+              onClick={() => setCreateBoardOpenSignal((n) => n + 1)}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-[#C59B27] hover:bg-[#b58d20] dark:bg-[#D4AF37] dark:hover:bg-[#c5a028] px-4 py-2 text-xs font-semibold text-slate-950 transition-colors"
+            >
+              <Plus className="h-4 w-4" />
+              Create Board
+            </button>
+          )}
         </div>
       )}
+
+      {/* Confirmation modal when an already-authenticated user visits /?invite=<token> */}
+      <ModalShell
+        open={Boolean(inviteToken)}
+        onRequestClose={handleDismissPendingInvite}
+        labelledBy="pending-invite-title"
+        panelClassName="w-full max-w-md rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#2A323D] shadow-2xl outline-none"
+      >
+        <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-700 px-5 py-3.5">
+          <h2
+            id="pending-invite-title"
+            className="text-sm font-semibold text-slate-900 dark:text-slate-100"
+          >
+            Accept workspace invitation?
+          </h2>
+          <ModalCloseButton onClick={handleDismissPendingInvite} />
+        </div>
+        <div className="p-5 space-y-4">
+          <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+            You are currently signed in as{' '}
+            <span className="font-semibold text-slate-900 dark:text-slate-100">
+              {auth.user.display_name}
+            </span>{' '}
+            ({auth.user.email}). Would you like to accept this workspace
+            invitation and switch into the invited organization?
+          </p>
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              disabled={acceptingInvite}
+              onClick={handleDismissPendingInvite}
+              className="rounded-lg border border-slate-300 dark:border-slate-600 px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-[#1E242B] disabled:opacity-50"
+            >
+              Dismiss
+            </button>
+            <button
+              type="button"
+              disabled={acceptingInvite}
+              onClick={() => void handleAcceptPendingInvite()}
+              className="rounded-lg bg-[#C59B27] hover:bg-[#b58d20] dark:bg-[#D4AF37] dark:hover:bg-[#c5a028] px-3.5 py-1.5 text-xs font-semibold text-slate-950 disabled:opacity-60"
+            >
+              {acceptingInvite ? 'Joining…' : 'Accept & join workspace'}
+            </button>
+          </div>
+        </div>
+      </ModalShell>
 
       <ItemModal
         open={itemModalOpen}
@@ -916,7 +1470,10 @@ export default function App() {
         defaultSprintId={defaultSprintIdForNewCard}
         initialColumnId={modalColumnId}
         editingItem={editingItem}
-        onClose={() => setItemModalOpen(false)}
+        onClose={() => {
+          setItemModalOpen(false);
+          setEditingItem(null);
+        }}
         onSelectItem={(item) => {
           setEditingItem(item);
           setModalColumnId(item.column_id);
@@ -933,7 +1490,26 @@ export default function App() {
         currentUserId={auth.user.id}
         teams={teams}
         orgMembers={orgMembers}
+        boards={boards}
         onClose={() => setTeamTriageOpen(false)}
+        onOpenItem={async (targetBoardId, targetItemId) => {
+          let resolvedState = boardState;
+          if (targetBoardId !== activeBoardId) {
+            resolvedState = await handleSelectBoard(targetBoardId);
+          }
+          const opened = await openItemWithArchivedFallback(
+            targetBoardId,
+            targetItemId,
+            resolvedState
+          );
+          if (!opened) {
+            pushToast({
+              title: 'Card unavailable',
+              description: 'This card may have been deleted or moved.',
+              tone: 'info',
+            });
+          }
+        }}
         onAssigned={refreshActiveBoard}
       />
 
@@ -973,8 +1549,15 @@ export default function App() {
           <TriageDrawer
             open={triageOpen}
             boardId={activeBoardId}
+            board={boardState.board}
             items={boardState.items}
+            itemTypes={boardState.item_types ?? orgItemTypes}
             onClose={() => setTriageOpen(false)}
+            onOpenItem={(item) => {
+              setEditingItem(item);
+              setModalColumnId(item.column_id);
+              setItemModalOpen(true);
+            }}
             onMutated={refreshActiveBoard}
           />
 
@@ -986,12 +1569,33 @@ export default function App() {
             teams={teams}
             currentUserId={auth.user.id}
             currentUserRole={auth.role}
-            onClose={() => setDiscussionOpen(false)}
+            focusMessageId={focusDiscussionMessageId}
+            onClose={() => {
+              setDiscussionOpen(false);
+              setFocusDiscussionMessageId(null);
+            }}
             onOpenItem={(item) => {
               setDiscussionOpen(false);
+              setFocusDiscussionMessageId(null);
               setEditingItem(item);
               setModalColumnId(item.column_id);
               setItemModalOpen(true);
+            }}
+            onOpenItemById={async (itemId) => {
+              setDiscussionOpen(false);
+              setFocusDiscussionMessageId(null);
+              const opened = await openItemWithArchivedFallback(
+                activeBoardId,
+                itemId,
+                boardState
+              );
+              if (!opened) {
+                pushToast({
+                  title: 'Promoted card unavailable',
+                  description: 'The linked card may have been deleted.',
+                  tone: 'info',
+                });
+              }
             }}
             onMutated={refreshActiveBoard}
           />
@@ -1014,6 +1618,7 @@ export default function App() {
             open={boardSettingsOpen}
             board={boardState.board}
             columns={boardState.columns}
+            boardItems={boardState.items}
             customFields={boardState.custom_fields ?? []}
             categories={boardCategories}
             orgItemTypes={orgItemTypes}

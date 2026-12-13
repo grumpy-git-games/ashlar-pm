@@ -61,9 +61,10 @@ export function BoardHeader({
       const doneColIds = new Set(
         columns.filter((c) => c.is_done_column).map((c) => c.id)
       );
+      const activeItems = items.filter((i) => !i.archived_at);
       const scopedItems = selectedSprintId
-        ? items.filter((i) => i.sprint_id === selectedSprintId)
-        : items;
+        ? activeItems.filter((i) => i.sprint_id === selectedSprintId)
+        : activeItems;
       const total = scopedItems.length;
       const done = scopedItems.filter((i) => doneColIds.has(i.column_id)).length;
       const mPct = total === 0 ? 0 : Math.round((done / total) * 100);

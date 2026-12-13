@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { User, Users } from 'lucide-react';
 import type { Board, OrgMember, TeamWithMembers } from '../types';
 import { memberMentionHandle } from '../utils/safeMarkdown';
@@ -18,6 +18,8 @@ interface ActiveTrigger {
   end: number;
   query: string;
 }
+
+const MAX_VISIBLE_SUGGESTIONS = 8;
 
 function findMentionTrigger(value: string, cursor: number): ActiveTrigger | null {
   const before = value.slice(0, cursor);
@@ -55,8 +57,7 @@ export function resolveMentionsFromBody(
     const needle = `@${clean}`;
     let idx = lower.indexOf(needle);
     while (idx !== -1) {
-      const beforeOk =
-        idx === 0 || !/[a-z0-9_]/i.test(lower[idx - 1]);
+      const beforeOk = idx === 0 || !/[a-z0-9_]/i.test(lower[idx - 1]);
       const afterIdx = idx + needle.length;
       const afterOk =
         afterIdx >= lower.length || !/[a-z0-9_]/i.test(lower[afterIdx]);
@@ -134,6 +135,7 @@ interface MentionTextareaProps {
   placeholder?: string;
   autoFocus?: boolean;
   className?: string;
+  ariaLabel?: string;
 }
 
 export function MentionTextarea({
@@ -148,11 +150,15 @@ export function MentionTextarea({
   placeholder = 'Write a message… type @ to mention a teammate or team',
   autoFocus = false,
   className = '',
+  ariaLabel,
 }: MentionTextareaProps) {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const optionRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const listboxId = useId();
   const [cursorPos, setCursorPos] = useState(0);
   const [dismissedAt, setDismissedAt] = useState<number | null>(null);
   const [activeIdx, setActiveIdx] = useState(0);
+  const [openBelow, setOpenBelow] = useState(false);
 
   const audience = useMemo(
     () => filterBoardMentionAudience(board, members, teams),
@@ -170,7 +176,8 @@ export function MentionTextarea({
         handle,
         displayLabel: m.display_name,
         subtitle: `${m.email} · ${m.role}`,
-        searchText: `${handle} ${m.display_name} ${local} ${m.email}`.toLowerCase(),
+        searchText:
+          `${handle} ${m.display_name} ${local} ${m.email}`.toLowerCase(),
       };
     });
 
@@ -192,11 +199,16 @@ export function MentionTextarea({
     [value, cursorPos]
   );
 
-  const matches = useMemo(() => {
-    if (!trigger) return [];
+  const { matches, overflowCount } = useMemo(() => {
+    if (!trigger) return { matches: [] as MentionCandidate[], overflowCount: 0 };
     const q = trigger.query.trim().toLowerCase();
-    if (!q) return candidates.slice(0, 8);
-    return candidates.filter((c) => c.searchText.includes(q)).slice(0, 8);
+    const all = q
+      ? candidates.filter((c) => c.searchText.includes(q))
+      : candidates;
+    return {
+      matches: all.slice(0, MAX_VISIBLE_SUGGESTIONS),
+      overflowCount: Math.max(0, all.length - MAX_VISIBLE_SUGGESTIONS),
+    };
   }, [candidates, trigger]);
 
   const showDropdown =
@@ -206,10 +218,26 @@ export function MentionTextarea({
     setActiveIdx(0);
   }, [trigger?.query, trigger?.start]);
 
+  // Flip mention picker downward when < 240px room exists above the textarea.
+  useEffect(() => {
+    if (!showDropdown) return;
+    const rect = textareaRef.current?.getBoundingClientRect();
+    if (rect) {
+      setOpenBelow(rect.top < 240);
+    }
+  }, [showDropdown, trigger?.start, matches.length]);
+
+  // Keep keyboard-selected mention candidate visible inside the scrollable list.
+  useEffect(() => {
+    if (!showDropdown) return;
+    optionRefs.current[activeIdx]?.scrollIntoView({ block: 'nearest' });
+  }, [showDropdown, activeIdx]);
+
   function applyMention(cand: MentionCandidate) {
     if (!trigger) return;
     const inserted = `@${cand.handle} `;
-    const next = value.slice(0, trigger.start) + inserted + value.slice(trigger.end);
+    const next =
+      value.slice(0, trigger.start) + inserted + value.slice(trigger.end);
     const nextCursor = trigger.start + inserted.length;
     onChange(next);
     setCursorPos(nextCursor);
@@ -249,7 +277,8 @@ export function MentionTextarea({
       }
     }
 
-    if (onSubmit && e.key === 'Enter' && (e.ctrlKey || e.metaKey || (!e.shiftKey && rows <= 2))) {
+    // Consistent explicit submit on Ctrl+Enter / Cmd+Enter across all rows
+    if (onSubmit && e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
       e.preventDefault();
       if (!disabled && value.trim()) {
         onSubmit();
@@ -257,16 +286,29 @@ export function MentionTextarea({
     }
   }
 
+  const activeDescendantId =
+    showDropdown && matches[activeIdx]
+      ? `${listboxId}-opt-${activeIdx}`
+      : undefined;
+
   return (
     <div className="relative">
       {showDropdown && (
         <div
+          id={listboxId}
           role="listbox"
           aria-label="Mention suggestions"
-          className="absolute bottom-full left-0 z-30 mb-1.5 w-full max-w-sm overflow-hidden rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#2A323D] shadow-xl"
+          className={`absolute left-0 z-30 w-full max-w-sm overflow-hidden rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#2A323D] shadow-xl ${
+            openBelow ? 'top-full mt-1.5' : 'bottom-full mb-1.5'
+          }`}
         >
-          <div className="border-b border-slate-100 dark:border-slate-700/80 px-3 py-1.5 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-            Mention teammate or team
+          <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-700/80 px-3 py-1.5 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+            <span>Mention teammate or team</span>
+            {overflowCount > 0 && (
+              <span className="normal-case font-medium text-[#8c6b12] dark:text-[#D4AF37]">
+                +{overflowCount} more
+              </span>
+            )}
           </div>
           <ul className="max-h-48 overflow-y-auto py-1">
             {matches.map((cand, idx) => {
@@ -274,6 +316,10 @@ export function MentionTextarea({
               return (
                 <li key={cand.id}>
                   <button
+                    ref={(el) => {
+                      optionRefs.current[idx] = el;
+                    }}
+                    id={`${listboxId}-opt-${idx}`}
                     type="button"
                     role="option"
                     aria-selected={selected}
@@ -311,11 +357,23 @@ export function MentionTextarea({
               );
             })}
           </ul>
+          {overflowCount > 0 && (
+            <div className="border-t border-slate-100 dark:border-slate-700/80 px-3 py-1 text-[10px] text-slate-400">
+              Keep typing to narrow {overflowCount} additional{' '}
+              {overflowCount === 1 ? 'match' : 'matches'}
+            </div>
+          )}
         </div>
       )}
 
       <textarea
         ref={textareaRef}
+        role="combobox"
+        aria-label={ariaLabel}
+        aria-autocomplete="list"
+        aria-expanded={showDropdown}
+        aria-controls={showDropdown ? listboxId : undefined}
+        aria-activedescendant={activeDescendantId}
         rows={rows}
         maxLength={4000}
         autoFocus={autoFocus}
