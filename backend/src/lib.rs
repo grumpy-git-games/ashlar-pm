@@ -310,9 +310,14 @@ pub fn build_router_with_static(state: AppState, static_dir: Option<&Path>) -> R
             "/boards/{id}/release-notes",
             get(routes::boards::get_release_notes),
         )
+        .route("/boards/{id}/export", get(routes::exports::export_board))
         .route(
             "/boards/{id}/communication-audit",
             get(routes::comments::get_board_communication_audit),
+        )
+        .route(
+            "/boards/{id}/communication-audit/export",
+            get(routes::exports::export_board_communication_audit),
         )
         .route(
             "/boards/{id}/messages",
