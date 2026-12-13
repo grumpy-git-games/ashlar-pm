@@ -3,12 +3,14 @@ import {
   BookOpen,
   Building2,
   ChevronDown,
+  ClipboardCheck,
   Inbox,
   Lock,
   LogOut,
   Monitor,
   Moon,
   Plus,
+  Search,
   Shield,
   Sun,
   Users,
@@ -54,11 +56,16 @@ interface TopBarProps {
   teams: TeamWithMembers[];
   orgItemTypes: OrganizationItemType[];
   activeBoard: Board | null;
+  myWorkOpen: boolean;
+  myWorkOpenCount: number;
+  myWorkOverdueCount: number;
   untriagedCount: number;
   teamTriageCount: number;
   notifications: NotificationRecord[];
   unreadNotifications: number;
   onSelectBoard: (boardId: string) => void;
+  onToggleMyWork: () => void;
+  onOpenSearch: () => void;
   onCreateBoard: (payload: CreateBoardInput) => Promise<void>;
   onSwitchOrg: (orgId: string) => Promise<void>;
   onOpenNewItem: () => void;
@@ -85,11 +92,16 @@ export function TopBar({
   teams,
   orgItemTypes,
   activeBoard,
+  myWorkOpen,
+  myWorkOpenCount,
+  myWorkOverdueCount,
   untriagedCount,
   teamTriageCount,
   notifications,
   unreadNotifications,
   onSelectBoard,
+  onToggleMyWork,
+  onOpenSearch,
   onCreateBoard,
   onSwitchOrg,
   onOpenNewItem,
@@ -429,6 +441,52 @@ export function TopBar({
         </div>
 
         <div className="flex items-center gap-1.5 sm:gap-2">
+          <button
+            type="button"
+            onClick={onOpenSearch}
+            title="Global search (⌘K / Ctrl+K)"
+            aria-label="Open global search"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-600 bg-[#F8F9FA] dark:bg-[#1E242B] hover:border-[#C59B27]/70 px-2.5 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 transition-colors"
+          >
+            <Search className="h-3.5 w-3.5 text-[#C59B27] dark:text-[#D4AF37]" />
+            <span className="hidden lg:inline">Search</span>
+            <kbd className="hidden xl:inline-block rounded border border-slate-300 dark:border-slate-600 bg-white dark:bg-[#2A323D] px-1 py-0.5 text-[10px] font-mono text-slate-500 dark:text-slate-400">
+              ⌘K
+            </kbd>
+          </button>
+
+          <button
+            type="button"
+            onClick={onToggleMyWork}
+            aria-pressed={myWorkOpen}
+            title="Cross-board My Work dashboard"
+            className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors ${
+              myWorkOpen
+                ? 'border-[#C59B27] bg-[#C59B27]/15 dark:bg-[#D4AF37]/20 text-[#8c6b12] dark:text-[#D4AF37] font-semibold'
+                : 'border-slate-200 dark:border-slate-600 bg-[#F8F9FA] dark:bg-[#1E242B] hover:border-[#C59B27]/70 text-slate-700 dark:text-slate-200'
+            }`}
+          >
+            <ClipboardCheck className="h-3.5 w-3.5 text-[#C59B27] dark:text-[#D4AF37]" />
+            <span className="hidden md:inline">My Work</span>
+            {myWorkOverdueCount > 0 ? (
+              <span
+                title={`${myWorkOverdueCount} overdue`}
+                className="rounded-full bg-rose-600 px-1.5 py-0.5 text-[10px] font-bold text-white"
+              >
+                {myWorkOverdueCount}
+              </span>
+            ) : (
+              myWorkOpenCount > 0 && (
+                <span
+                  title={`${myWorkOpenCount} assigned open`}
+                  className="rounded-full bg-slate-200 dark:bg-slate-700 px-1.5 py-0.5 text-[10px] font-semibold text-slate-700 dark:text-slate-200"
+                >
+                  {myWorkOpenCount}
+                </span>
+              )
+            )}
+          </button>
+
           <button
             type="button"
             onClick={onOpenTeamTriage}
