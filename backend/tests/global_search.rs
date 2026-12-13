@@ -254,6 +254,16 @@ async fn global_search_full_text_prefix_soft_delete_hr_and_tenant_isolation() {
     .await;
     assert_eq!(st_i_arch, StatusCode::CREATED);
     let archived_item_id = archived_item["id"].as_str().unwrap();
+    let (st_arch_c, _, arch_comment) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/v1/items/{archived_item_id}/comments"),
+        Some(&owner_cookie),
+        Some(json!({ "body": format!("Archived comment note zeppelin {unique}") })),
+    )
+    .await;
+    assert_eq!(st_arch_c, StatusCode::CREATED);
+    let arch_comment_id = arch_comment["id"].as_str().unwrap();
     let (st_arch, _, _) = send_json(
         &app,
         Method::POST,
@@ -455,7 +465,34 @@ async fn global_search_full_text_prefix_soft_delete_hr_and_tenant_isolation() {
     assert_eq!(prefix_body["items"].as_array().unwrap().len(), 1);
     assert_eq!(prefix_body["items"][0]["id"].as_str().unwrap(), pub_item_id);
 
-    // Include archived toggle
+    // Include archived toggle (items + comments on archived items)
+    let (_, _, arch_hidden_comments) = send_json(
+        &app,
+        Method::GET,
+        &format!("/api/v1/search?q=zeppelin+{unique}&scope=comments&include_archived=false"),
+        Some(&owner_cookie),
+        None,
+    )
+    .await;
+    assert_eq!(
+        arch_hidden_comments["comments"].as_array().unwrap().len(),
+        0
+    );
+
+    let (_, _, arch_shown_comments) = send_json(
+        &app,
+        Method::GET,
+        &format!("/api/v1/search?q=zeppelin+{unique}&scope=comments&include_archived=true"),
+        Some(&owner_cookie),
+        None,
+    )
+    .await;
+    assert_eq!(arch_shown_comments["comments"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        arch_shown_comments["comments"][0]["id"].as_str().unwrap(),
+        arch_comment_id
+    );
+
     let (_, _, arch_body) = send_json(
         &app,
         Method::GET,

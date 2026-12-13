@@ -451,8 +451,9 @@ pub async fn global_search(
             WHERE ic.organization_id = $1
               AND ic.deleted_at IS NULL
               AND ($2::UUID IS NULL OR i.board_id = $2)
+              AND ($3::BOOL = true OR i.archived_at IS NULL)
               AND (
-                  $3::BOOL = true
+                  $4::BOOL = true
                   OR b.visibility = 'org'
                   OR EXISTS (
                       SELECT 1
@@ -461,32 +462,33 @@ pub async fn global_search(
                           ON tm.team_id = bt.team_id AND tm.organization_id = bt.organization_id
                       WHERE bt.board_id = b.id
                         AND bt.organization_id = b.organization_id
-                        AND tm.user_id = $4
+                        AND tm.user_id = $5
                   )
                   OR EXISTS (
                       SELECT 1
                       FROM board_members bmem
                       WHERE bmem.board_id = b.id
                         AND bmem.organization_id = b.organization_id
-                        AND bmem.user_id = $4
+                        AND bmem.user_id = $5
                   )
               )
               AND (
                   to_tsvector('english', coalesce(ic.body, ''))
-                      @@ websearch_to_tsquery('english', $5)
-                  OR ic.body ILIKE $6 ESCAPE '\'
+                      @@ websearch_to_tsquery('english', $6)
+                  OR ic.body ILIKE $7 ESCAPE '\'
               )
             ORDER BY
                 ts_rank(
                     to_tsvector('english', coalesce(ic.body, '')),
-                    websearch_to_tsquery('english', $5)
+                    websearch_to_tsquery('english', $6)
                 ) DESC,
                 ic.created_at DESC
-            LIMIT $7
+            LIMIT $8
             "#,
         )
         .bind(auth.organization_id)
         .bind(query.board_id)
+        .bind(include_archived)
         .bind(is_owner)
         .bind(auth.user_id)
         .bind(trimmed_q)

@@ -187,6 +187,8 @@ export function BoardHeader({
                     type="button"
                     role="tab"
                     aria-selected={selected}
+                    aria-label={`${label} view`}
+                    title={`${label} view`}
                     onClick={() => onChangeView(id)}
                     className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#C59B27] ${
                       selected

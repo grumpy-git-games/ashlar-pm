@@ -86,7 +86,9 @@ export function BoardTableView({
 }: BoardTableViewProps) {
   const [sortField, setSortField] = useState<SortField>('status');
   const [sortDir, setSortDir] = useState<SortDir>('asc');
-  const [movingItemId, setMovingItemId] = useState<string | null>(null);
+  const [movingItemIds, setMovingItemIds] = useState<Set<string>>(
+    () => new Set()
+  );
 
   const columnById = useMemo(
     () => new Map(boardState.columns.map((c) => [c.id, c])),
@@ -160,7 +162,7 @@ export function BoardTableView({
           return dir * nameA.localeCompare(nameB);
         }
         case 'updated': {
-          const cmp = a.updated_at.localeCompare(b.updated_at);
+          const cmp = Date.parse(a.updated_at) - Date.parse(b.updated_at);
           return cmp !== 0 ? dir * cmp : a.title.localeCompare(b.title);
         }
       }
@@ -179,11 +181,19 @@ export function BoardTableView({
     const targetCount = allBoardItems.filter(
       (i) => i.column_id === nextColumnId && i.id !== item.id
     ).length;
-    setMovingItemId(item.id);
+    setMovingItemIds((prev) => {
+      const next = new Set(prev);
+      next.add(item.id);
+      return next;
+    });
     try {
       await onMoveItem(item.id, nextColumnId, targetCount);
     } finally {
-      setMovingItemId(null);
+      setMovingItemIds((prev) => {
+        const next = new Set(prev);
+        next.delete(item.id);
+        return next;
+      });
     }
   }
 
@@ -452,7 +462,7 @@ export function BoardTableView({
                         <select
                           aria-label={`Status for ${item.title}`}
                           value={item.column_id}
-                          disabled={movingItemId === item.id}
+                          disabled={movingItemIds.has(item.id)}
                           onChange={(e) =>
                             void handleStatusChange(item, e.target.value)
                           }

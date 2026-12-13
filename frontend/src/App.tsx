@@ -1045,6 +1045,7 @@ export default function App() {
         undefined,
         auth ? { userId: auth.user.id, role: auth.role } : undefined
       );
+      setMyWorkRefreshTrigger((n) => n + 1);
       pushToast({
         title: 'Demo workspace reset',
         tone: 'success',
@@ -1828,8 +1829,10 @@ export default function App() {
       />
 
       <GlobalSearchModal
+        key={`${auth.organization.id}:${auth.user.id}`}
         open={globalSearchOpen}
         organizationId={auth.organization.id}
+        userId={auth.user.id}
         activeBoardId={activeBoardId}
         activeBoardName={
           boards.find((b) => b.id === activeBoardId)?.name ??

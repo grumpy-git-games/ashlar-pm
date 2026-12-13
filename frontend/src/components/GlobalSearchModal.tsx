@@ -33,6 +33,7 @@ type FlattenedHit =
 interface GlobalSearchModalProps {
   open: boolean;
   organizationId: string;
+  userId: string;
   activeBoardId: string | null;
   activeBoardName: string | null;
   orgItemTypes: OrganizationItemType[];
@@ -60,6 +61,7 @@ const SCOPE_OPTIONS: { id: SearchScope; label: string }[] = [
 export function GlobalSearchModal({
   open,
   organizationId,
+  userId,
   activeBoardId,
   activeBoardName,
   orgItemTypes,
@@ -81,7 +83,7 @@ export function GlobalSearchModal({
   const [results, setResults] = useState<SearchResponse | null>(null);
   const [activeIndex, setActiveIndex] = useState(0);
 
-  // Reset state on organization switch or modal close
+  // Reset ALL state on organization or user switch (prevents HR hit leakage across demo switches)
   useEffect(() => {
     searchSeqRef.current += 1;
     setQuery('');
@@ -89,13 +91,18 @@ export function GlobalSearchModal({
     setError(null);
     setLoading(false);
     setActiveIndex(0);
-  }, [organizationId]);
+    setScope('all');
+    setCurrentBoardOnly(false);
+    setIncludeArchived(false);
+  }, [organizationId, userId]);
 
   useEffect(() => {
     if (!open) {
       searchSeqRef.current += 1;
       setLoading(false);
       setError(null);
+      setResults(null);
+      setActiveIndex(0);
       return;
     }
     const raf = window.requestAnimationFrame(() => {
@@ -205,7 +212,8 @@ export function GlobalSearchModal({
     } else if (e.key === 'ArrowUp') {
       e.preventDefault();
       setActiveIndex((prev) => (prev - 1 + flatHits.length) % flatHits.length);
-    } else if (e.key === 'Enter') {
+    } else if (e.key === 'Enter' && e.target === inputRef.current) {
+      if (loading || results?.query !== query.trim()) return;
       const target = flatHits[activeIndex];
       if (target) {
         e.preventDefault();
@@ -295,7 +303,7 @@ export function GlobalSearchModal({
                 </span>
               </label>
             )}
-            {(scope === 'all' || scope === 'items') && (
+            {(scope === 'all' || scope === 'items' || scope === 'comments') && (
               <label className="inline-flex items-center gap-1.5 cursor-pointer select-none">
                 <input
                   type="checkbox"
@@ -375,6 +383,7 @@ export function GlobalSearchModal({
                           }}
                           type="button"
                           onMouseEnter={() => setActiveIndex(idx)}
+                          onFocus={() => setActiveIndex(idx)}
                           onClick={() => activateHit({ kind: 'item', hit: item })}
                           className={`w-full rounded-lg border px-3 py-2 text-left transition-colors ${
                             selected
@@ -474,6 +483,7 @@ export function GlobalSearchModal({
                           }}
                           type="button"
                           onMouseEnter={() => setActiveIndex(idx)}
+                          onFocus={() => setActiveIndex(idx)}
                           onClick={() =>
                             activateHit({ kind: 'comment', hit: comment })
                           }
@@ -527,6 +537,7 @@ export function GlobalSearchModal({
                           }}
                           type="button"
                           onMouseEnter={() => setActiveIndex(idx)}
+                          onFocus={() => setActiveIndex(idx)}
                           onClick={() =>
                             activateHit({ kind: 'message', hit: msg })
                           }

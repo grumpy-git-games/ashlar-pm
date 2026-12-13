@@ -459,6 +459,13 @@ export function TopBar({
             type="button"
             onClick={onToggleMyWork}
             aria-pressed={myWorkOpen}
+            aria-label={
+              myWorkOverdueCount > 0
+                ? `My Work (${myWorkOverdueCount} overdue)`
+                : myWorkOpenCount > 0
+                  ? `My Work (${myWorkOpenCount} assigned open)`
+                  : 'My Work'
+            }
             title="Cross-board My Work dashboard"
             className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors ${
               myWorkOpen

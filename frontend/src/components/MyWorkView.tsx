@@ -92,6 +92,14 @@ export function MyWorkView({
     }
   }, []);
 
+  // Prevent unmounted in-flight fetches from overwriting App summary state after org/demo switch
+  useEffect(() => {
+    const seqRef = fetchSeqRef;
+    return () => {
+      seqRef.current += 1;
+    };
+  }, []);
+
   // Reset filters when user or organization changes
   useEffect(() => {
     setData(null);
