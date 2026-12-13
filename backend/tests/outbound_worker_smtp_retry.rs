@@ -2,6 +2,7 @@ use std::sync::{Arc, Mutex};
 
 use ashlar_pm::{
     build_router, connect_db,
+    notifications::NotificationEvent,
     outbound::{
         process_due_deliveries, sign_generic_payload, EmailFuture, EmailMessage, EmailResponse,
         EmailTransport, WebhookFuture, WebhookRequest, WebhookResponse, WebhookTransport,
@@ -16,8 +17,11 @@ use axum::{
 use http_body_util::BodyExt;
 use serde_json::{json, Value};
 use sqlx::PgPool;
+use tokio::sync::Mutex as AsyncMutex;
 use tower::ServiceExt;
 use uuid::Uuid;
+
+static OUTBOX_TEST_LOCK: AsyncMutex<()> = AsyncMutex::const_new(());
 
 struct MockWebhookTransport {
     next_status: Mutex<u16>,
@@ -235,6 +239,7 @@ async fn invite_user(
 
 #[tokio::test]
 async fn outbox_worker_delivers_webhooks_retries_dead_letters_and_preserves_hr_isolation() {
+    let _guard = OUTBOX_TEST_LOCK.lock().await;
     let (app, state, pool, webhook_transport, _email_transport) = setup_app().await;
     let (owner_cookie, _owner_id, org_board_id) = register_tenant(&app, "m6_wrk_owner").await;
     let (eng_admin_cookie, _eng_admin_id, _) =
@@ -539,6 +544,7 @@ async fn outbox_worker_delivers_webhooks_retries_dead_letters_and_preserves_hr_i
 
 #[tokio::test]
 async fn smtp_invites_and_email_enabled_notifications_deliver_and_wipe_encrypted_payload() {
+    let _guard = OUTBOX_TEST_LOCK.lock().await;
     let (app, state, pool, _webhook_transport, email_transport) = setup_app().await;
     let (owner_cookie, _owner_id, board_id) = register_tenant(&app, "m6_smtp_owner").await;
 
@@ -650,4 +656,151 @@ async fn smtp_invites_and_email_enabled_notifications_deliver_and_wipe_encrypted
     )
     .await;
     assert_eq!(retry_smtp_st, StatusCode::CONFLICT);
+}
+
+#[tokio::test]
+async fn undecryptable_webhook_dead_letters_and_deduped_triage_skips_duplicate_email() {
+    let _guard = OUTBOX_TEST_LOCK.lock().await;
+    let (app, state, pool, _webhook_transport, email_transport) = setup_app().await;
+    let (owner_cookie, owner_id, board_id) = register_tenant(&app, "m6_hardening_owner").await;
+
+    // 1. Undecryptable channel secret transitions webhook delivery to dead_letter cleanly.
+    let (ch_st, _, ch_body) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/outbound-channels",
+        Some(&owner_cookie),
+        Some(json!({
+            "name": "#corrupt-secret",
+            "provider": "discord",
+            "target_url": "https://discord.com/api/webhooks/111111111/valid_token_abc",
+            "event_types": ["item.assigned"]
+        })),
+    )
+    .await;
+    assert_eq!(ch_st, StatusCode::CREATED);
+    let channel_id = Uuid::parse_str(ch_body["channel"]["id"].as_str().unwrap()).unwrap();
+
+    let (item_st, _, _) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/v1/boards/{board_id}/items"),
+        Some(&owner_cookie),
+        Some(json!({
+            "title": "Trigger webhook before key mismatch",
+            "assignee_user_id": owner_id
+        })),
+    )
+    .await;
+    assert_eq!(item_st, StatusCode::CREATED);
+
+    // Corrupt stored target_url_encrypted (simulating rotated SESSION_SECRET).
+    sqlx::query("UPDATE outbound_channels SET target_url_encrypted = $1 WHERE id = $2")
+        .bind(vec![0u8; 32])
+        .bind(channel_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let _ = process_due_deliveries(&state).await.unwrap();
+
+    let dead_row: (String, Option<String>) = sqlx::query_as(
+        "SELECT status, last_error FROM outbound_deliveries WHERE channel_id = $1 ORDER BY created_at DESC LIMIT 1",
+    )
+    .bind(channel_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(dead_row.0, "dead_letter");
+    assert!(dead_row.1.as_deref().unwrap_or("").contains("decrypt"));
+
+    // 2. Deduplicated unread team.task_unassigned alert must not enqueue a duplicate SMTP email.
+    let (pref_st, _, _) = send_json(
+        &app,
+        Method::PATCH,
+        "/api/v1/notifications/preferences",
+        Some(&owner_cookie),
+        Some(json!({
+            "event_type": "team.task_unassigned",
+            "in_app_enabled": true,
+            "email_enabled": true
+        })),
+    )
+    .await;
+    assert_eq!(pref_st, StatusCode::OK);
+
+    let (team_st, _, team_body) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/teams",
+        Some(&owner_cookie),
+        Some(json!({
+            "name": "Gameplay Triage",
+            "leader_user_id": owner_id
+        })),
+    )
+    .await;
+    assert_eq!(team_st, StatusCode::CREATED);
+    let team_id = team_body["id"].as_str().unwrap().to_string();
+
+    let (t_item_st, _, t_item) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/v1/boards/{board_id}/items"),
+        Some(&owner_cookie),
+        Some(json!({
+            "title": "Unassigned team triage task",
+            "assignee_team_id": team_id
+        })),
+    )
+    .await;
+    assert_eq!(t_item_st, StatusCode::CREATED);
+    let t_item_id = t_item["id"].as_str().unwrap().to_string();
+
+    let _ = process_due_deliveries(&state).await.unwrap();
+    let count_first = email_transport
+        .captured()
+        .iter()
+        .filter(|m| m.subject.contains("Unassigned task in Gameplay Triage"))
+        .count();
+    assert_eq!(count_first, 1);
+
+    // Dispatch a duplicate team.task_unassigned notification while the first alert is still unread.
+    let org_id: Uuid = sqlx::query_scalar("SELECT organization_id FROM items WHERE id = $1")
+        .bind(Uuid::parse_str(&t_item_id).unwrap())
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let mut tx = pool.begin().await.unwrap();
+    let inserted = state
+        .notification_sink
+        .dispatch_in_tx(
+            &mut tx,
+            &NotificationEvent {
+                organization_id: org_id,
+                recipient_user_id: Uuid::parse_str(&owner_id).unwrap(),
+                event_type: "team.task_unassigned".to_string(),
+                item_id: Some(Uuid::parse_str(&t_item_id).unwrap()),
+                team_id: Some(Uuid::parse_str(&team_id).unwrap()),
+                title: "Unassigned task in Gameplay Triage".to_string(),
+                body: Some("Duplicate unread triage alert".to_string()),
+                payload: json!({ "board_id": board_id, "action_path": "/" }),
+                dedupe_unread_by_item_team: true,
+            },
+        )
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    assert!(!inserted, "duplicate unread in-app alert must be skipped");
+
+    let _ = process_due_deliveries(&state).await.unwrap();
+    let count_second = email_transport
+        .captured()
+        .iter()
+        .filter(|m| m.subject.contains("Unassigned task in Gameplay Triage"))
+        .count();
+    assert_eq!(
+        count_second, 1,
+        "unread dedupe must suppress duplicate team.task_unassigned SMTP emails"
+    );
 }

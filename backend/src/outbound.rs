@@ -24,8 +24,21 @@ use crate::{
 type HmacSha256 = Hmac<Sha256>;
 
 pub const DISCORD_BRASS_COLOR: u32 = 13_938_487; // #D4AF37
+pub const DISCORD_MAX_TITLE_CHARS: usize = 256;
+pub const SLACK_MAX_HEADER_CHARS: usize = 150;
 pub const MAX_ERROR_LEN: usize = 500;
 pub const DEFAULT_MAX_ATTEMPTS: i32 = 5;
+
+fn truncate_chars(value: &str, max_chars: usize) -> String {
+    if value.chars().count() <= max_chars {
+        return value.to_string();
+    }
+    if max_chars <= 1 {
+        return "…".to_string();
+    }
+    let prefix: String = value.chars().take(max_chars - 1).collect();
+    format!("{prefix}…")
+}
 
 #[derive(Debug, Clone)]
 pub struct WebhookRequest {
@@ -494,6 +507,7 @@ pub fn format_provider_payload(input: FormatPayloadInput<'_>) -> Value {
 
     match provider {
         "discord" => {
+            let discord_title = truncate_chars(&title, DISCORD_MAX_TITLE_CHARS);
             let mut fields = Vec::new();
             if let Some(team) = sanitized_data.get("team_name").and_then(|v| v.as_str()) {
                 fields.push(json!({ "name": "Team", "value": team, "inline": true }));
@@ -511,7 +525,7 @@ pub fn format_provider_payload(input: FormatPayloadInput<'_>) -> Value {
             json!({
                 "username": "Ashlar",
                 "embeds": [{
-                    "title": title,
+                    "title": discord_title,
                     "description": description,
                     "url": url,
                     "color": DISCORD_BRASS_COLOR,
@@ -522,13 +536,14 @@ pub fn format_provider_payload(input: FormatPayloadInput<'_>) -> Value {
             })
         }
         "slack" => {
+            let slack_header = truncate_chars(&title, SLACK_MAX_HEADER_CHARS);
             let fallback = format!("{title}: {description}");
             json!({
                 "text": fallback,
                 "blocks": [
                     {
                         "type": "header",
-                        "text": { "type": "plain_text", "text": title }
+                        "text": { "type": "plain_text", "text": slack_header }
                     },
                     {
                         "type": "section",
@@ -778,22 +793,65 @@ pub async fn attempt_webhook_delivery(
         return Ok(updated);
     };
 
-    let url_bytes = decrypt_secret(session_secret, &channel.target_url_encrypted)?;
-    let url_str = String::from_utf8(url_bytes)
-        .map_err(|_| AppError::Internal("decrypted webhook URL is invalid UTF-8".to_string()))?;
+    let url_str =
+        match decrypt_secret(session_secret, &channel.target_url_encrypted).and_then(|b| {
+            String::from_utf8(b)
+                .map_err(|_| AppError::Internal("invalid UTF-8 webhook URL".to_string()))
+        }) {
+            Ok(u) => u,
+            Err(_) => {
+                let updated = sqlx::query_as::<_, OutboundDelivery>(
+                    r#"
+                UPDATE outbound_deliveries
+                SET status = 'dead_letter',
+                    last_error = 'failed to decrypt webhook channel URL',
+                    payload_encrypted = NULL
+                WHERE id = $1 AND organization_id = $2
+                RETURNING
+                    id, organization_id, board_id, channel_id, delivery_kind,
+                    event_type, recipient_summary, status, attempt_count, max_attempts,
+                    next_attempt_at, last_http_status, last_error, delivered_at, created_at
+                "#,
+                )
+                .bind(delivery_id)
+                .bind(organization_id)
+                .fetch_one(db)
+                .await?;
+                return Ok(updated);
+            }
+        };
 
     let body_bytes = serde_json::to_vec(payload.unwrap_or(&Value::Null))
         .map_err(|e| AppError::Internal(format!("failed to serialize webhook payload: {e}")))?;
 
     let signature_256 = if channel.provider == "generic" {
         match channel.signing_secret_encrypted {
-            Some(ref blob) => {
-                let secret_bytes = decrypt_secret(session_secret, blob)?;
-                let secret_str = String::from_utf8(secret_bytes).map_err(|_| {
-                    AppError::Internal("decrypted signing secret is invalid UTF-8".to_string())
-                })?;
-                Some(sign_generic_payload(&secret_str, &body_bytes))
-            }
+            Some(ref blob) => match decrypt_secret(session_secret, blob).and_then(|b| {
+                String::from_utf8(b)
+                    .map_err(|_| AppError::Internal("invalid UTF-8 signing secret".to_string()))
+            }) {
+                Ok(secret_str) => Some(sign_generic_payload(&secret_str, &body_bytes)),
+                Err(_) => {
+                    let updated = sqlx::query_as::<_, OutboundDelivery>(
+                        r#"
+                        UPDATE outbound_deliveries
+                        SET status = 'dead_letter',
+                            last_error = 'failed to decrypt webhook signing secret',
+                            payload_encrypted = NULL
+                        WHERE id = $1 AND organization_id = $2
+                        RETURNING
+                            id, organization_id, board_id, channel_id, delivery_kind,
+                            event_type, recipient_summary, status, attempt_count, max_attempts,
+                            next_attempt_at, last_http_status, last_error, delivered_at, created_at
+                        "#,
+                    )
+                    .bind(delivery_id)
+                    .bind(organization_id)
+                    .fetch_one(db)
+                    .await?;
+                    return Ok(updated);
+                }
+            },
             None => None,
         }
     } else {
@@ -1199,5 +1257,44 @@ mod tests {
         assert!(sig.starts_with("sha256="));
         assert_eq!(sig.len(), 7 + 64);
         assert_eq!(sig, sign_generic_payload("test-secret", &body));
+    }
+
+    #[test]
+    fn truncates_long_titles_to_slack_and_discord_limits() {
+        let long_title = "A".repeat(300);
+        let payload = json!({
+            "item_title": long_title,
+            "actor_display_name": "Maya Lin",
+            "action_path": "/"
+        });
+        let now = Utc::now();
+
+        let slack = format_provider_payload(FormatPayloadInput {
+            provider: "slack",
+            delivery_id: Uuid::new_v4(),
+            organization_id: Uuid::new_v4(),
+            board_id: None,
+            event_type: "item.assigned",
+            payload: &payload,
+            public_base_url: "https://ashlar.example.com",
+            timestamp: now,
+        });
+        let slack_header = slack["blocks"][0]["text"]["text"].as_str().unwrap();
+        assert!(slack_header.chars().count() <= SLACK_MAX_HEADER_CHARS);
+        assert!(slack_header.ends_with('…'));
+
+        let discord = format_provider_payload(FormatPayloadInput {
+            provider: "discord",
+            delivery_id: Uuid::new_v4(),
+            organization_id: Uuid::new_v4(),
+            board_id: None,
+            event_type: "item.assigned",
+            payload: &payload,
+            public_base_url: "https://ashlar.example.com",
+            timestamp: now,
+        });
+        let discord_title = discord["embeds"][0]["title"].as_str().unwrap();
+        assert!(discord_title.chars().count() <= DISCORD_MAX_TITLE_CHARS);
+        assert!(discord_title.ends_with('…'));
     }
 }

@@ -525,13 +525,19 @@ pub async fn test_outbound_channel(
     });
     let recipient_summary = format!("{} ({})", channel.name, channel.provider);
 
+    // Lease `next_attempt_at` for 60s so the background outbox worker cannot
+    // claim and double-send this test delivery while the inline request is in flight.
     sqlx::query(
         r#"
         INSERT INTO outbound_deliveries (
             id, organization_id, board_id, channel_id, delivery_kind,
-            event_type, recipient_summary, payload, status, attempt_count, max_attempts
+            event_type, recipient_summary, payload, status, attempt_count, max_attempts,
+            next_attempt_at
         )
-        VALUES ($1, $2, $3, $4, 'webhook', 'channel.test', $5, $6, 'pending', 0, $7)
+        VALUES (
+            $1, $2, $3, $4, 'webhook', 'channel.test', $5, $6, 'pending', 0, $7,
+            now() + interval '60 seconds'
+        )
         "#,
     )
     .bind(delivery_id)

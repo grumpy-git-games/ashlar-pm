@@ -93,67 +93,65 @@ impl NotificationSink for InAppDbSink {
             let (in_app_enabled, email_enabled) = prefs.unwrap_or((true, false));
 
             let mut inserted_in_app = false;
+            let mut skip_dedupe = false;
 
-            if in_app_enabled {
-                let mut skip_dedupe = false;
-                if event.dedupe_unread_by_item_team {
-                    if let (Some(item_id), Some(team_id)) = (event.item_id, event.team_id) {
-                        let already_unread: bool = sqlx::query_scalar(
-                            r#"
-                            SELECT EXISTS(
-                                SELECT 1
-                                FROM notifications
-                                WHERE organization_id = $1
-                                  AND user_id = $2
-                                  AND event_type = $3
-                                  AND item_id = $4
-                                  AND team_id = $5
-                                  AND read_at IS NULL
-                            )
-                            "#,
-                        )
-                        .bind(event.organization_id)
-                        .bind(event.recipient_user_id)
-                        .bind(&event.event_type)
-                        .bind(item_id)
-                        .bind(team_id)
-                        .fetch_one(&mut **tx)
-                        .await?;
-
-                        if already_unread {
-                            skip_dedupe = true;
-                        }
-                    }
-                }
-
-                if !skip_dedupe {
-                    sqlx::query(
+            if event.dedupe_unread_by_item_team && (in_app_enabled || email_enabled) {
+                if let (Some(item_id), Some(team_id)) = (event.item_id, event.team_id) {
+                    let already_unread: bool = sqlx::query_scalar(
                         r#"
-                        INSERT INTO notifications (
-                            id, organization_id, user_id, event_type,
-                            item_id, team_id, title, body, payload
+                        SELECT EXISTS(
+                            SELECT 1
+                            FROM notifications
+                            WHERE organization_id = $1
+                              AND user_id = $2
+                              AND event_type = $3
+                              AND item_id = $4
+                              AND team_id = $5
+                              AND read_at IS NULL
                         )
-                        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
                         "#,
                     )
-                    .bind(Uuid::new_v4())
                     .bind(event.organization_id)
                     .bind(event.recipient_user_id)
                     .bind(&event.event_type)
-                    .bind(event.item_id)
-                    .bind(event.team_id)
-                    .bind(&event.title)
-                    .bind(&event.body)
-                    .bind(&event.payload)
-                    .execute(&mut **tx)
+                    .bind(item_id)
+                    .bind(team_id)
+                    .fetch_one(&mut **tx)
                     .await?;
-                    inserted_in_app = true;
+
+                    if already_unread {
+                        skip_dedupe = true;
+                    }
                 }
             }
 
+            if in_app_enabled && !skip_dedupe {
+                sqlx::query(
+                    r#"
+                    INSERT INTO notifications (
+                        id, organization_id, user_id, event_type,
+                        item_id, team_id, title, body, payload
+                    )
+                    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+                    "#,
+                )
+                .bind(Uuid::new_v4())
+                .bind(event.organization_id)
+                .bind(event.recipient_user_id)
+                .bind(&event.event_type)
+                .bind(event.item_id)
+                .bind(event.team_id)
+                .bind(&event.title)
+                .bind(&event.body)
+                .bind(&event.payload)
+                .execute(&mut **tx)
+                .await?;
+                inserted_in_app = true;
+            }
+
             // Enqueue optional SMTP email in the same SQL transaction when enabled by user prefs
-            // and SMTP is configured on the server.
-            if email_enabled {
+            // and SMTP is configured on the server (respecting unread dedupe).
+            if email_enabled && !skip_dedupe {
                 if let Some(ref smtp_ctx) = self.smtp_outbox {
                     let recipient_email: Option<String> =
                         sqlx::query_scalar("SELECT email FROM users WHERE id = $1")
