@@ -741,6 +741,14 @@ pub async fn change_password(
         .execute(&mut *tx)
         .await?;
 
+    // Invalidate any outstanding unused password reset tokens for this user.
+    sqlx::query(
+        "UPDATE password_reset_tokens SET used_at = now() WHERE user_id = $1 AND used_at IS NULL",
+    )
+    .bind(auth.user_id)
+    .execute(&mut *tx)
+    .await?;
+
     let revoked_sessions = if revoke_others {
         sqlx::query("DELETE FROM sessions WHERE user_id = $1 AND token_hash <> $2")
             .bind(auth.user_id)

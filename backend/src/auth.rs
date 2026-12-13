@@ -1,4 +1,4 @@
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 
 use argon2::{
     password_hash::{rand_core::OsRng, PasswordHash, PasswordHasher, PasswordVerifier, SaltString},
@@ -64,46 +64,35 @@ pub fn extract_client_ip(
 ) -> String {
     let raw = if trust_proxy_headers {
         headers
-            .get("x-forwarded-for")
+            .get("x-real-ip")
             .and_then(|v| v.to_str().ok())
-            .and_then(|xff| {
-                xff.split(',')
-                    .next()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_string)
-            })
+            .and_then(|s| s.trim().parse::<IpAddr>().ok())
             .or_else(|| {
+                // Standard reverse proxies append the real peer IP to the right of X-Forwarded-For.
+                // Selecting the rightmost valid IpAddr from the last header prevents leftmost spoofing.
                 headers
-                    .get("x-real-ip")
-                    .and_then(|v| v.to_str().ok())
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_string)
+                    .get_all("x-forwarded-for")
+                    .iter()
+                    .rev()
+                    .find_map(|header_val| {
+                        header_val.to_str().ok().and_then(|xff| {
+                            xff.split(',')
+                                .rev()
+                                .find_map(|part| part.trim().parse::<IpAddr>().ok())
+                        })
+                    })
             })
+            .map(|ip| ip.to_string())
     } else {
         None
     };
 
-    let candidate = raw
-        .or_else(|| {
-            extensions
-                .get::<ConnectInfo<SocketAddr>>()
-                .map(|ConnectInfo(addr)| addr.ip().to_string())
-        })
-        .unwrap_or_else(|| "local".to_string());
-
-    let sanitized: String = candidate
-        .chars()
-        .filter(|c| !c.is_control())
-        .take(MAX_CLIENT_IP_CHARS)
-        .collect();
-    let trimmed = sanitized.trim();
-    if trimmed.is_empty() {
-        "local".to_string()
-    } else {
-        trimmed.to_string()
-    }
+    raw.or_else(|| {
+        extensions
+            .get::<ConnectInfo<SocketAddr>>()
+            .map(|ConnectInfo(addr)| addr.ip().to_string())
+    })
+    .unwrap_or_else(|| "local".to_string())
 }
 
 pub fn extract_sanitized_user_agent(headers: &HeaderMap) -> Option<String> {
@@ -460,5 +449,38 @@ impl FromRequestParts<AppState> for AuthUser {
             organization_created_at: row.organization_created_at,
             token_hash,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::http::HeaderValue;
+
+    #[test]
+    fn extract_client_ip_prefers_real_ip_and_rightmost_valid_xff() {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "x-forwarded-for",
+            HeaderValue::from_static("spoofed-garbage, 198.51.100.1, 203.0.113.42"),
+        );
+        let mut exts = Extensions::new();
+        exts.insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 12345))));
+
+        // Untrusted proxy mode ignores headers and uses ConnectInfo peer IP.
+        assert_eq!(extract_client_ip(&headers, &exts, false), "127.0.0.1");
+
+        // Trusted proxy mode picks rightmost valid IP (appended by reverse proxy).
+        assert_eq!(extract_client_ip(&headers, &exts, true), "203.0.113.42");
+
+        // X-Real-IP takes precedence when valid.
+        headers.insert("x-real-ip", HeaderValue::from_static("198.51.100.77"));
+        assert_eq!(extract_client_ip(&headers, &exts, true), "198.51.100.77");
+
+        // Non-IP junk falls back to ConnectInfo.
+        let mut bad_headers = HeaderMap::new();
+        bad_headers.insert("x-forwarded-for", HeaderValue::from_static("not-an-ip"));
+        bad_headers.insert("x-real-ip", HeaderValue::from_static("also-not-an-ip"));
+        assert_eq!(extract_client_ip(&bad_headers, &exts, true), "127.0.0.1");
     }
 }

@@ -156,9 +156,11 @@ export default function App() {
   const [inviteToken, setInviteToken] = useState<string | null>(() =>
     readInviteTokenFromUrl()
   );
-  const [resetToken, setResetToken] = useState<string | null>(() =>
-    readResetTokenFromUrl()
-  );
+  const [resetToken, setResetToken] = useState<string | null>(() => {
+    const tok = readResetTokenFromUrl();
+    if (tok) clearResetQueryParam();
+    return tok;
+  });
   const [acceptingInvite, setAcceptingInvite] = useState(false);
   const [auth, setAuth] = useState<AuthResponse | null>(null);
   const authRef = useRef<AuthResponse | null>(null);
@@ -841,12 +843,16 @@ export default function App() {
     }
   }
 
-  async function handleLogout() {
+  async function handleLogout(options?: { keepResetToken?: boolean }) {
     try {
       await api.logout();
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Failed to sign out');
       return;
+    }
+    if (!options?.keepResetToken) {
+      setResetToken(null);
+      clearResetQueryParam();
     }
     setAuth(null);
     setError(null);
@@ -1354,9 +1360,40 @@ export default function App() {
         onNavigateNotification={(n) => void handleNavigateNotification(n)}
         theme={theme}
         onChangeTheme={setTheme}
-        onLogout={handleLogout}
+        onLogout={() => handleLogout()}
         createBoardOpenSignal={createBoardOpenSignal}
       />
+
+      {resetToken && (
+        <div className="mx-auto max-w-[1600px] px-4 sm:px-6 pt-4">
+          <div
+            role="status"
+            className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-300 dark:border-amber-700/70 bg-amber-50 dark:bg-amber-950/40 px-3.5 py-2.5 text-xs text-amber-900 dark:text-amber-200"
+          >
+            <span className="min-w-0 flex-1">
+              You opened a password reset link while signed in as{' '}
+              <strong>{auth.user.email}</strong>. Sign out to set a new password
+              with this link, or dismiss to continue working.
+            </span>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => void handleLogout({ keepResetToken: true })}
+                className="rounded-md bg-[#C59B27] hover:bg-[#b58d20] dark:bg-[#D4AF37] dark:hover:bg-[#c5a028] px-2.5 py-1 text-xs font-semibold text-slate-950"
+              >
+                Sign out &amp; reset password
+              </button>
+              <button
+                type="button"
+                onClick={() => setResetToken(null)}
+                className="rounded-md border border-amber-400/70 bg-white/80 dark:bg-[#1E242B] px-2.5 py-1 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-amber-100/60 dark:hover:bg-amber-900/30"
+              >
+                Dismiss
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {error && (
         <div className="mx-auto max-w-[1600px] px-4 sm:px-6 pt-4">

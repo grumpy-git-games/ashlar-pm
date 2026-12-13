@@ -506,6 +506,21 @@ pub async fn create_member_password_reset_link(
         ));
     }
 
+    // Security invariant: user passwords are global across organizations. Never issue a
+    // plaintext password reset link to a single-org manager if the target belongs to >1 org
+    // (prevents cross-tenant account takeover via another workspace).
+    let membership_count: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM organization_members WHERE user_id = $1")
+            .bind(target_user_id)
+            .fetch_one(&mut *tx)
+            .await?;
+    if membership_count > 1 {
+        return Err(AppError::Forbidden(
+            "cannot generate a reset link for a user who belongs to multiple organizations; they must use self-service password reset"
+                .to_string(),
+        ));
+    }
+
     sqlx::query(
         "UPDATE password_reset_tokens SET used_at = now() WHERE user_id = $1 AND used_at IS NULL",
     )

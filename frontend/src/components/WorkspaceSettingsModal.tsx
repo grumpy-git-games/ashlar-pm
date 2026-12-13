@@ -208,12 +208,14 @@ export function WorkspaceSettingsModal({
   );
 
   useEffect(() => {
+    setCreatedResetLink(null);
+    setCopiedResetLink(false);
     if (open) {
       setTab(initialTab);
       setError(null);
       setCreatedInviteUrl(null);
     }
-  }, [open, initialTab]);
+  }, [open, initialTab, auth.organization.id]);
 
   useEffect(() => {
     const drafts: Record<string, string> = {};
@@ -884,7 +886,7 @@ export function WorkspaceSettingsModal({
 
                         {isOrgAdmin &&
                           m.user_id !== auth.user.id &&
-                          !(auth.demo_mode && m.email.endsWith('@example.com')) &&
+                          !auth.demo_mode &&
                           (auth.role === 'owner' || m.role === 'member') && (
                             <ConfirmAction
                               compact

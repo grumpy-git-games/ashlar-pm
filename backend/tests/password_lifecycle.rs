@@ -653,3 +653,169 @@ async fn owner_assisted_reset_link_enforces_rbac_hierarchy_and_single_active_tok
     .unwrap();
     assert_eq!(leaked_events, 0);
 }
+
+#[tokio::test]
+async fn multi_org_reset_link_is_blocked_and_change_password_revokes_pending_reset_tokens() {
+    let pool = setup_db().await;
+    let app = build_router(build_state(pool));
+    let u = Uuid::new_v4().simple().to_string();
+
+    // 1. Cross-tenant account takeover guard: Alice owns Org A and accepts an invite into Org B.
+    let alice_email = format!("multi-org-alice+{u}@example.com");
+    let (s_a, c_a, b_a) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/auth/register",
+        None,
+        Some(json!({
+            "email": alice_email,
+            "password": "alice-password-123",
+            "display_name": "Alice Owner",
+            "organization_name": format!("Org A {u}")
+        })),
+    )
+    .await;
+    assert_eq!(s_a, StatusCode::CREATED);
+    let alice_cookie = c_a.unwrap();
+    let alice_id = b_a["user"]["id"].as_str().unwrap().to_string();
+
+    let (s_b, c_b, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/auth/register",
+        None,
+        Some(json!({
+            "email": format!("multi-org-b-owner+{u}@example.com"),
+            "password": "orgb-password-123",
+            "display_name": "Org B Owner",
+            "organization_name": format!("Org B {u}")
+        })),
+    )
+    .await;
+    assert_eq!(s_b, StatusCode::CREATED);
+    let org_b_owner_cookie = c_b.unwrap();
+
+    // Org B invites Alice (who already has an account)
+    let (inv_st, _, inv_body) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/org/invites",
+        Some(&org_b_owner_cookie),
+        Some(json!({ "email": alice_email, "role": "member" })),
+    )
+    .await;
+    assert_eq!(inv_st, StatusCode::CREATED);
+    let invite_token = inv_body["plaintext_token"].as_str().unwrap();
+
+    let (acc_st, _, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/auth/accept-invite",
+        Some(&alice_cookie),
+        Some(json!({ "token": invite_token })),
+    )
+    .await;
+    assert_eq!(acc_st, StatusCode::OK);
+
+    // Org B owner MUST be blocked (403 Forbidden) from generating a password reset link for multi-org Alice.
+    let (takeover_st, _, _) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/v1/org/members/{alice_id}/password-reset-link"),
+        Some(&org_b_owner_cookie),
+        None,
+    )
+    .await;
+    assert_eq!(takeover_st, StatusCode::FORBIDDEN);
+
+    // 2. Changing password invalidates any outstanding unused password_reset_tokens for that user.
+    let (s_own, c_own, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/auth/register",
+        None,
+        Some(json!({
+            "email": format!("chg-revoke-owner+{u}@example.com"),
+            "password": "owner-password-123",
+            "display_name": "Revoke Owner",
+            "organization_name": format!("Revoke Org {u}")
+        })),
+    )
+    .await;
+    assert_eq!(s_own, StatusCode::CREATED);
+    let owner_cookie = c_own.unwrap();
+
+    let (m_inv_st, _, m_inv) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/org/invites",
+        Some(&owner_cookie),
+        Some(json!({
+            "email": format!("chg-revoke-member+{u}@example.com"),
+            "role": "member"
+        })),
+    )
+    .await;
+    assert_eq!(m_inv_st, StatusCode::CREATED);
+    let m_inv_token = m_inv["plaintext_token"].as_str().unwrap();
+
+    let (m_acc_st, m_cookie_opt, m_body) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/auth/accept-invite",
+        None,
+        Some(json!({
+            "token": m_inv_token,
+            "display_name": "Revoke Member",
+            "password": "member-password-123"
+        })),
+    )
+    .await;
+    assert_eq!(m_acc_st, StatusCode::CREATED);
+    let member_cookie = m_cookie_opt.unwrap();
+    let member_id = m_body["user"]["id"].as_str().unwrap().to_string();
+
+    let (link_st, _, link_body) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/v1/org/members/{member_id}/password-reset-link"),
+        Some(&owner_cookie),
+        None,
+    )
+    .await;
+    assert_eq!(link_st, StatusCode::CREATED);
+    let pending_reset_token = link_body["reset_path"]
+        .as_str()
+        .unwrap()
+        .strip_prefix("/?reset=")
+        .unwrap()
+        .to_string();
+
+    // Member changes password via Account & Security -> revokes pending reset token.
+    let (chg_st, _, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/auth/change-password",
+        Some(&member_cookie),
+        Some(json!({
+            "current_password": "member-password-123",
+            "new_password": "member-new-password-456"
+        })),
+    )
+    .await;
+    assert_eq!(chg_st, StatusCode::OK);
+
+    // Attempting to redeem the previously issued reset token must fail (400 Bad Request).
+    let (redeem_st, _, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/auth/reset-password",
+        None,
+        Some(json!({
+            "token": pending_reset_token,
+            "new_password": "attacker-override-pass"
+        })),
+    )
+    .await;
+    assert_eq!(redeem_st, StatusCode::BAD_REQUEST);
+}

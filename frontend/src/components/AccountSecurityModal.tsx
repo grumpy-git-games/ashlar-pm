@@ -73,9 +73,15 @@ export function AccountSecurityModal({
     setCurrentPassword('');
     setNewPassword('');
     setConfirmPassword('');
+    setShowPasswords(false);
     setRevokeOtherSessions(true);
     void loadSessions();
-  }, [open, auth.user.display_name, loadSessions]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, loadSessions]);
+
+  useEffect(() => {
+    setDisplayName(auth.user.display_name);
+  }, [auth.user.display_name]);
 
   async function handleSaveProfile(e: React.FormEvent) {
     e.preventDefault();
