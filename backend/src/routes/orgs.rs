@@ -1,6 +1,6 @@
 use axum::{
     extract::{Path, Query, State},
-    http::{HeaderMap, StatusCode},
+    http::{Extensions, HeaderMap, StatusCode},
     Json,
 };
 use chrono::{DateTime, Duration, Utc};
@@ -13,8 +13,9 @@ use uuid::Uuid;
 
 use crate::{
     auth::{
-        attach_cookie, build_session_cookie, extract_session_token, generate_session_token,
-        hash_password, hash_session_token, session_expiry, AuthUser,
+        attach_cookie, build_session_cookie, extract_client_ip, extract_sanitized_user_agent,
+        extract_session_token, generate_session_token, hash_password, hash_session_token,
+        session_expiry, AuthUser,
     },
     demo::{is_demo_email, DEMO_ORG_SLUG},
     error::{AppError, AppResult},
@@ -654,9 +655,12 @@ pub async fn revoke_invite(
 
 pub async fn accept_invite(
     State(state): State<AppState>,
+    extensions: Extensions,
     req_headers: HeaderMap,
     Json(payload): Json<AcceptInviteRequest>,
 ) -> AppResult<(StatusCode, HeaderMap, Json<AuthResponse>)> {
+    let client_ip = extract_client_ip(&req_headers, &extensions, state.trust_proxy_headers);
+    let user_agent = extract_sanitized_user_agent(&req_headers);
     let raw_token = payload.token.trim();
     if raw_token.is_empty() {
         return Err(AppError::BadRequest("invite token is required".to_string()));
@@ -843,19 +847,24 @@ pub async fn accept_invite(
         let new_session_hash = hash_session_token(&raw_session, &state.session_secret);
         sqlx::query(
             r#"
-            INSERT INTO sessions (token_hash, user_id, active_organization_id, expires_at)
-            VALUES ($1, $2, $3, $4)
+            INSERT INTO sessions (token_hash, user_id, active_organization_id, expires_at, user_agent, ip_address)
+            VALUES ($1, $2, $3, $4, $5, $6)
             "#,
         )
         .bind(&new_session_hash)
         .bind(created_user.id)
         .bind(invite.organization_id)
         .bind(session_expiry())
+        .bind(&user_agent)
+        .bind(&client_ip)
         .execute(&mut *tx)
         .await?;
 
         let mut resp_headers = HeaderMap::new();
-        attach_cookie(&mut resp_headers, build_session_cookie(&raw_session)?);
+        attach_cookie(
+            &mut resp_headers,
+            build_session_cookie(&raw_session, state.cookie_secure)?,
+        );
 
         (StatusCode::CREATED, resp_headers, created_user)
     };

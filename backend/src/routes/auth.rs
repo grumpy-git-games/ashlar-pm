@@ -1,6 +1,6 @@
 use axum::{
-    extract::State,
-    http::{HeaderMap, StatusCode},
+    extract::{Path, State},
+    http::{Extensions, HeaderMap, StatusCode},
     Json,
 };
 use chrono::{DateTime, Utc};
@@ -10,15 +10,17 @@ use uuid::Uuid;
 
 use crate::{
     auth::{
-        attach_cookie, build_clear_session_cookie, build_session_cookie, extract_session_token,
-        generate_session_token, hash_password, hash_session_token, session_expiry, verify_password,
-        AuthUser,
+        attach_cookie, build_clear_session_cookie, build_session_cookie, extract_client_ip,
+        extract_sanitized_user_agent, extract_session_token, generate_session_token, hash_password,
+        hash_session_token, session_expiry, verify_password, AuthUser,
     },
     demo::{is_demo_email, DEMO_ORG_SLUG},
     error::{AppError, AppResult},
     models::{OrganizationSummary, UserSummary},
     AppState,
 };
+
+pub const MAX_DISPLAY_NAME_CHARS: usize = 100;
 
 #[derive(Deserialize)]
 pub struct RegisterRequest {
@@ -32,6 +34,27 @@ pub struct RegisterRequest {
 pub struct LoginRequest {
     pub email: String,
     pub password: String,
+}
+
+#[derive(Deserialize)]
+pub struct UpdateProfileRequest {
+    pub display_name: String,
+}
+
+#[derive(Serialize, FromRow)]
+pub struct ActiveSessionSummary {
+    pub id: Uuid,
+    pub user_agent: Option<String>,
+    pub ip_address: Option<String>,
+    pub created_at: DateTime<Utc>,
+    pub last_seen_at: DateTime<Utc>,
+    pub expires_at: DateTime<Utc>,
+    pub is_current: bool,
+}
+
+#[derive(Serialize)]
+pub struct RevokeOtherSessionsResponse {
+    pub revoked_count: u64,
 }
 
 #[derive(Serialize)]
@@ -179,9 +202,21 @@ pub async fn seed_default_item_types_tx(
 
 pub async fn register(
     State(state): State<AppState>,
+    extensions: Extensions,
     req_headers: HeaderMap,
     Json(payload): Json<RegisterRequest>,
 ) -> AppResult<(StatusCode, HeaderMap, Json<AuthResponse>)> {
+    let client_ip = extract_client_ip(&req_headers, &extensions, state.trust_proxy_headers);
+    if !state
+        .auth_rate_limiters
+        .register_ip
+        .check_and_record(&format!("ip:{client_ip}"))
+    {
+        return Err(AppError::TooManyRequests(
+            "too many registration attempts; please retry later".to_string(),
+        ));
+    }
+    let user_agent = extract_sanitized_user_agent(&req_headers);
     // Demo user session is strictly confined to "Ashlar Demo Studio" and may never create other orgs.
     if let Some(raw_token) = extract_session_token(&req_headers) {
         let token_hash = hash_session_token(&raw_token, &state.session_secret);
@@ -343,21 +378,26 @@ pub async fn register(
 
     sqlx::query(
         r#"
-        INSERT INTO sessions (token_hash, user_id, active_organization_id, expires_at)
-        VALUES ($1, $2, $3, $4)
+        INSERT INTO sessions (token_hash, user_id, active_organization_id, expires_at, user_agent, ip_address)
+        VALUES ($1, $2, $3, $4, $5, $6)
         "#,
     )
     .bind(&token_hash)
     .bind(user.id)
     .bind(org.id)
     .bind(expires_at)
+    .bind(&user_agent)
+    .bind(&client_ip)
     .execute(&mut *tx)
     .await?;
 
     tx.commit().await?;
 
     let mut headers = HeaderMap::new();
-    attach_cookie(&mut headers, build_session_cookie(&raw_token)?);
+    attach_cookie(
+        &mut headers,
+        build_session_cookie(&raw_token, state.cookie_secure)?,
+    );
 
     Ok((
         StatusCode::CREATED,
@@ -374,9 +414,35 @@ pub async fn register(
 
 pub async fn login(
     State(state): State<AppState>,
+    extensions: Extensions,
+    req_headers: HeaderMap,
     Json(payload): Json<LoginRequest>,
 ) -> AppResult<(StatusCode, HeaderMap, Json<AuthResponse>)> {
+    let client_ip = extract_client_ip(&req_headers, &extensions, state.trust_proxy_headers);
     let email = payload.email.trim().to_lowercase();
+
+    if !state
+        .auth_rate_limiters
+        .login_ip
+        .check_and_record(&format!("ip:{client_ip}"))
+    {
+        return Err(AppError::TooManyRequests(
+            "too many login attempts; please retry later".to_string(),
+        ));
+    }
+    if !email.is_empty()
+        && !state
+            .auth_rate_limiters
+            .login_email
+            .check_and_record(&format!("email:{email}"))
+    {
+        return Err(AppError::TooManyRequests(
+            "too many login attempts; please retry later".to_string(),
+        ));
+    }
+
+    let user_agent = extract_sanitized_user_agent(&req_headers);
+
     if email.is_empty() || payload.password.is_empty() {
         return Err(AppError::Unauthorized(
             "invalid email or password".to_string(),
@@ -428,19 +494,24 @@ pub async fn login(
 
     sqlx::query(
         r#"
-        INSERT INTO sessions (token_hash, user_id, active_organization_id, expires_at)
-        VALUES ($1, $2, $3, $4)
+        INSERT INTO sessions (token_hash, user_id, active_organization_id, expires_at, user_agent, ip_address)
+        VALUES ($1, $2, $3, $4, $5, $6)
         "#,
     )
     .bind(&token_hash)
     .bind(user_row.id)
     .bind(membership.organization_id)
     .bind(expires_at)
+    .bind(&user_agent)
+    .bind(&client_ip)
     .execute(&state.db)
     .await?;
 
     let mut headers = HeaderMap::new();
-    attach_cookie(&mut headers, build_session_cookie(&raw_token)?);
+    attach_cookie(
+        &mut headers,
+        build_session_cookie(&raw_token, state.cookie_secure)?,
+    );
 
     let demo_mode = state.seed_demo_data
         && is_demo_email(&user_row.email)
@@ -482,8 +553,101 @@ pub async fn logout(
     }
 
     let mut resp_headers = HeaderMap::new();
-    attach_cookie(&mut resp_headers, build_clear_session_cookie());
+    attach_cookie(
+        &mut resp_headers,
+        build_clear_session_cookie(state.cookie_secure),
+    );
     Ok((StatusCode::NO_CONTENT, resp_headers))
+}
+
+pub async fn update_profile(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Json(payload): Json<UpdateProfileRequest>,
+) -> AppResult<Json<UserSummary>> {
+    let display_name = payload.display_name.trim().to_string();
+    let char_len = display_name.chars().count();
+    if char_len == 0 || char_len > MAX_DISPLAY_NAME_CHARS {
+        return Err(AppError::BadRequest(format!(
+            "display_name must be between 1 and {MAX_DISPLAY_NAME_CHARS} characters"
+        )));
+    }
+
+    let updated = sqlx::query_as::<_, UserSummary>(
+        r#"
+        UPDATE users
+        SET display_name = $1
+        WHERE id = $2
+        RETURNING id, email, display_name, created_at
+        "#,
+    )
+    .bind(&display_name)
+    .bind(auth.user_id)
+    .fetch_one(&state.db)
+    .await?;
+
+    Ok(Json(updated))
+}
+
+pub async fn list_sessions(
+    auth: AuthUser,
+    State(state): State<AppState>,
+) -> AppResult<Json<Vec<ActiveSessionSummary>>> {
+    let sessions = sqlx::query_as::<_, ActiveSessionSummary>(
+        r#"
+        SELECT
+            id,
+            user_agent,
+            ip_address,
+            created_at,
+            last_seen_at,
+            expires_at,
+            (token_hash = $2) AS is_current
+        FROM sessions
+        WHERE user_id = $1
+          AND expires_at > now()
+        ORDER BY last_seen_at DESC, created_at DESC
+        "#,
+    )
+    .bind(auth.user_id)
+    .bind(&auth.token_hash)
+    .fetch_all(&state.db)
+    .await?;
+
+    Ok(Json(sessions))
+}
+
+pub async fn revoke_session(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(session_id): Path<Uuid>,
+) -> AppResult<StatusCode> {
+    let result = sqlx::query("DELETE FROM sessions WHERE id = $1 AND user_id = $2")
+        .bind(session_id)
+        .bind(auth.user_id)
+        .execute(&state.db)
+        .await?;
+
+    if result.rows_affected() == 0 {
+        return Err(AppError::NotFound("session not found".to_string()));
+    }
+
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn revoke_other_sessions(
+    auth: AuthUser,
+    State(state): State<AppState>,
+) -> AppResult<Json<RevokeOtherSessionsResponse>> {
+    let result = sqlx::query("DELETE FROM sessions WHERE user_id = $1 AND token_hash <> $2")
+        .bind(auth.user_id)
+        .bind(&auth.token_hash)
+        .execute(&state.db)
+        .await?;
+
+    Ok(Json(RevokeOtherSessionsResponse {
+        revoked_count: result.rows_affected(),
+    }))
 }
 
 pub async fn me(auth: AuthUser, State(state): State<AppState>) -> Json<AuthResponse> {

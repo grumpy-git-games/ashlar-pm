@@ -38,7 +38,7 @@ use crate::{
     events::{InviteDelivery, NoopInviteDelivery},
     notifications::{InAppDbSink, NotificationSink},
     outbound::{EmailTransport, LettreEmailTransport, ReqwestWebhookTransport, WebhookTransport},
-    rate_limit::IntakeRateLimiter,
+    rate_limit::{AuthRateLimiters, IntakeRateLimiter},
     storage::{AttachmentStorage, LocalFsStorage},
 };
 
@@ -47,8 +47,10 @@ pub struct AppState {
     pub db: PgPool,
     pub session_secret: String,
     pub intake_rate_limiter: IntakeRateLimiter,
+    pub auth_rate_limiters: AuthRateLimiters,
     pub seed_demo_data: bool,
     pub trust_proxy_headers: bool,
+    pub cookie_secure: bool,
     pub invite_delivery: Arc<dyn InviteDelivery>,
     pub notification_sink: Arc<dyn NotificationSink>,
     pub attachment_storage: Arc<dyn AttachmentStorage>,
@@ -66,8 +68,10 @@ impl AppState {
             db,
             session_secret,
             intake_rate_limiter: IntakeRateLimiter::default(),
+            auth_rate_limiters: AuthRateLimiters::default(),
             seed_demo_data: false,
             trust_proxy_headers: false,
+            cookie_secure: false,
             invite_delivery: Arc::new(NoopInviteDelivery),
             notification_sink: Arc::new(InAppDbSink::default()),
             attachment_storage: Arc::new(LocalFsStorage::new(DEFAULT_UPLOAD_DIR)),
@@ -93,6 +97,16 @@ impl AppState {
 
     pub fn with_intake_rate_limiter(mut self, limiter: IntakeRateLimiter) -> Self {
         self.intake_rate_limiter = limiter;
+        self
+    }
+
+    pub fn with_auth_rate_limiters(mut self, limiters: AuthRateLimiters) -> Self {
+        self.auth_rate_limiters = limiters;
+        self
+    }
+
+    pub fn with_cookie_secure(mut self, secure: bool) -> Self {
+        self.cookie_secure = secure;
         self
     }
 
@@ -175,6 +189,13 @@ pub fn build_router_with_static(state: AppState, static_dir: Option<&Path>) -> R
         .route("/auth/login", post(routes::auth::login))
         .route("/auth/logout", post(routes::auth::logout))
         .route("/auth/me", get(routes::auth::me))
+        .route("/auth/profile", patch(routes::auth::update_profile))
+        .route("/auth/sessions", get(routes::auth::list_sessions))
+        .route(
+            "/auth/sessions/revoke-others",
+            post(routes::auth::revoke_other_sessions),
+        )
+        .route("/auth/sessions/{id}", delete(routes::auth::revoke_session))
         .route("/auth/switch-org", post(routes::orgs::switch_org))
         .route("/auth/accept-invite", post(routes::orgs::accept_invite))
         .route("/orgs", get(routes::orgs::list_orgs))
@@ -447,6 +468,7 @@ pub async fn create_app_with_state(
     let mut state = AppState::new(db, config.session_secret.clone())
         .with_seed_demo_data(config.seed_demo_data)
         .with_trust_proxy_headers(config.trust_proxy_headers)
+        .with_cookie_secure(config.cookie_secure)
         .with_attachment_storage(Arc::new(LocalFsStorage::new(&config.upload_dir)))
         .with_max_upload_bytes(config.max_upload_bytes)
         .with_public_base_url(&config.public_base_url)
