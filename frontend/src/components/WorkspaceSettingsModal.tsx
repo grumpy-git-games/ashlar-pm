@@ -6,6 +6,7 @@ import {
   Copy,
   Crown,
   FolderKanban,
+  KeyRound,
   Link2,
   Mail,
   Plus,
@@ -149,6 +150,14 @@ export function WorkspaceSettingsModal({
   const [inviteRole, setInviteRole] = useState<'member' | 'admin'>('member');
   const [createdInviteUrl, setCreatedInviteUrl] = useState<string | null>(null);
   const [copiedInvite, setCopiedInvite] = useState(false);
+
+  // Owner/admin-assisted one-time password reset link state
+  const [createdResetLink, setCreatedResetLink] = useState<{
+    memberName: string;
+    url: string;
+    expiresAt: string;
+  } | null>(null);
+  const [copiedResetLink, setCopiedResetLink] = useState(false);
 
   // Teams & department hierarchy state
   const [newTeamName, setNewTeamName] = useState('');
@@ -299,6 +308,43 @@ export function WorkspaceSettingsModal({
       setError(err instanceof ApiError ? err.message : 'Failed to remove member');
     } finally {
       setBusy(false);
+    }
+  }
+
+  async function handleGenerateResetLink(member: OrgMember) {
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await api.createMemberPasswordResetLink(member.user_id);
+      setCreatedResetLink({
+        memberName: member.display_name,
+        url: `${window.location.origin}${res.reset_path}`,
+        expiresAt: res.expires_at,
+      });
+      setCopiedResetLink(false);
+      pushToast({
+        title: `Password reset link created for ${member.display_name}`,
+        tone: 'success',
+      });
+    } catch (err) {
+      setError(
+        err instanceof ApiError
+          ? err.message
+          : 'Failed to generate password reset link'
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function copyResetLink(url: string) {
+    try {
+      await navigator.clipboard.writeText(url);
+      setCopiedResetLink(true);
+      pushToast({ title: 'Reset link copied to clipboard', tone: 'success' });
+      setTimeout(() => setCopiedResetLink(false), 2000);
+    } catch {
+      setCopiedResetLink(false);
     }
   }
 
@@ -739,6 +785,50 @@ export function WorkspaceSettingsModal({
                 <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-400 mb-2">
                   Members ({members.length})
                 </h3>
+
+                {createdResetLink && (
+                  <div className="mb-3 rounded-lg border border-[#C59B27]/60 bg-[#C59B27]/10 dark:bg-[#D4AF37]/10 p-3 space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-[11px] font-semibold text-[#8c6b12] dark:text-[#D4AF37]">
+                        One-time password reset link for{' '}
+                        {createdResetLink.memberName} (expires{' '}
+                        {new Date(createdResetLink.expiresAt).toLocaleTimeString()}
+                        ) — shown once
+                      </span>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => void copyResetLink(createdResetLink.url)}
+                          className="inline-flex items-center gap-1 rounded-md border border-[#C59B27]/60 px-2 py-0.5 text-[11px] font-medium text-[#8c6b12] dark:text-[#D4AF37] hover:bg-[#C59B27]/15"
+                        >
+                          {copiedResetLink ? (
+                            <>
+                              <Check className="h-3 w-3" />
+                              Copied
+                            </>
+                          ) : (
+                            <>
+                              <Copy className="h-3 w-3" />
+                              Copy link
+                            </>
+                          )}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setCreatedResetLink(null)}
+                          aria-label="Dismiss reset link"
+                          className="rounded p-0.5 text-slate-500 hover:text-slate-800 dark:hover:text-slate-200"
+                        >
+                          <X className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                    <p className="font-mono text-[11px] break-all text-slate-800 dark:text-slate-200 bg-white/70 dark:bg-[#1E242B]/80 rounded px-2 py-1.5 border border-[#C59B27]/30">
+                      {createdResetLink.url}
+                    </p>
+                  </div>
+                )}
+
                 <div className="space-y-2">
                   {members.map((m) => (
                     <div
@@ -791,6 +881,31 @@ export function WorkspaceSettingsModal({
                             {m.role}
                           </span>
                         )}
+
+                        {isOrgAdmin &&
+                          m.user_id !== auth.user.id &&
+                          !(auth.demo_mode && m.email.endsWith('@example.com')) &&
+                          (auth.role === 'owner' || m.role === 'member') && (
+                            <ConfirmAction
+                              compact
+                              busy={busy}
+                              tone="warning"
+                              confirmMessage="Generate 1-hour reset link?"
+                              confirmLabel="Generate"
+                              onConfirm={() => handleGenerateResetLink(m)}
+                              triggerTitle={`Generate one-time password reset link for ${m.display_name}`}
+                              triggerAriaLabel={`Generate password reset link for ${m.display_name}`}
+                              triggerClassName="inline-flex items-center gap-1 rounded-md border border-slate-300 dark:border-slate-600 px-2 py-1 text-[11px] font-medium text-slate-700 dark:text-slate-200 hover:border-[#C59B27] hover:text-[#8c6b12] dark:hover:text-[#D4AF37] disabled:opacity-50"
+                              triggerLabel={
+                                <>
+                                  <KeyRound className="h-3 w-3" />
+                                  <span className="hidden sm:inline">
+                                    Reset Link
+                                  </span>
+                                </>
+                              }
+                            />
+                          )}
 
                         {isOrgAdmin &&
                           m.user_id !== auth.user.id &&

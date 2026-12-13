@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Plus, RefreshCw, X } from 'lucide-react';
 import { api, ApiError } from './api';
+import { AccountSecurityModal } from './components/AccountSecurityModal';
 import { AshlarIcon } from './components/AshlarIcon';
 import { AuthScreen } from './components/AuthScreen';
 import {
@@ -97,6 +98,12 @@ function readInviteTokenFromUrl(): string | null {
   return tok && tok.trim() ? tok.trim() : null;
 }
 
+function readResetTokenFromUrl(): string | null {
+  const params = new URLSearchParams(window.location.search);
+  const tok = params.get('reset');
+  return tok && tok.trim() ? tok.trim() : null;
+}
+
 function readDeepLinkFromUrl(): DeepLinkTarget {
   const params = new URLSearchParams(window.location.search);
   const boardId = params.get('board')?.trim() || null;
@@ -109,6 +116,14 @@ function clearInviteQueryParam() {
   const url = new URL(window.location.href);
   if (url.searchParams.has('invite')) {
     url.searchParams.delete('invite');
+    window.history.replaceState({}, '', url.pathname + url.search);
+  }
+}
+
+function clearResetQueryParam() {
+  const url = new URL(window.location.href);
+  if (url.searchParams.has('reset')) {
+    url.searchParams.delete('reset');
     window.history.replaceState({}, '', url.pathname + url.search);
   }
 }
@@ -140,6 +155,9 @@ export default function App() {
 
   const [inviteToken, setInviteToken] = useState<string | null>(() =>
     readInviteTokenFromUrl()
+  );
+  const [resetToken, setResetToken] = useState<string | null>(() =>
+    readResetTokenFromUrl()
   );
   const [acceptingInvite, setAcceptingInvite] = useState(false);
   const [auth, setAuth] = useState<AuthResponse | null>(null);
@@ -188,6 +206,7 @@ export default function App() {
   const [workspaceSettingsOpen, setWorkspaceSettingsOpen] = useState(false);
   const [workspaceSettingsTab, setWorkspaceSettingsTab] =
     useState<WorkspaceTab>('members');
+  const [accountSecurityOpen, setAccountSecurityOpen] = useState(false);
   const [guideOpen, setGuideOpen] = useState(false);
   const [togglingGamification, setTogglingGamification] = useState(false);
   const [resettingDemo, setResettingDemo] = useState(false);
@@ -1268,12 +1287,17 @@ export default function App() {
     return (
       <AuthScreen
         inviteToken={inviteToken}
+        resetToken={resetToken}
         bootError={bootError}
         onRetryBoot={() => void bootstrapSession()}
         onAuthenticated={handleAuthenticated}
         onClearInvite={() => {
           clearInviteQueryParam();
           setInviteToken(null);
+        }}
+        onClearReset={() => {
+          clearResetQueryParam();
+          setResetToken(null);
         }}
       />
     );
@@ -1323,6 +1347,7 @@ export default function App() {
           setWorkspaceSettingsTab(tab);
           setWorkspaceSettingsOpen(true);
         }}
+        onOpenAccountSecurity={() => setAccountSecurityOpen(true)}
         onMarkNotificationRead={handleMarkNotificationRead}
         onMarkAllNotificationsRead={handleMarkAllNotificationsRead}
         onRefreshNotifications={refreshNotifications}
@@ -1564,6 +1589,22 @@ export default function App() {
         onClose={() => setWorkspaceSettingsOpen(false)}
         onSwitchOrg={handleSwitchOrg}
         onRefreshOrgData={refreshActiveBoard}
+      />
+
+      <AccountSecurityModal
+        open={accountSecurityOpen}
+        auth={auth}
+        onClose={() => setAccountSecurityOpen(false)}
+        onProfileUpdated={(updatedUser) => {
+          setAuth((prev) => (prev ? { ...prev, user: updatedUser } : prev));
+          setOrgMembers((prev) =>
+            prev.map((m) =>
+              m.user_id === updatedUser.id
+                ? { ...m, display_name: updatedUser.display_name }
+                : m
+            )
+          );
+        }}
       />
 
       <WorkspaceGuideModal

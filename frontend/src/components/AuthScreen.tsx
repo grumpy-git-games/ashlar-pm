@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Eye, EyeOff } from 'lucide-react';
+import { ArrowLeft, CheckCircle2, Eye, EyeOff } from 'lucide-react';
 import ashlarBannerDark from '../assets/ashlar-banner-dark.jpg';
 import ashlarBannerLight from '../assets/ashlar-banner-light.jpg';
 import { api, ApiError } from '../api';
@@ -7,41 +7,115 @@ import type { AuthResponse } from '../types';
 
 interface AuthScreenProps {
   inviteToken?: string | null;
+  resetToken?: string | null;
   bootError?: string | null;
   onRetryBoot?: () => void;
   onAuthenticated: (auth: AuthResponse, inviteError?: string | null) => void;
   onClearInvite?: () => void;
+  onClearReset?: () => void;
 }
 
 export function AuthScreen({
   inviteToken,
+  resetToken,
   bootError,
   onRetryBoot,
   onAuthenticated,
   onClearInvite,
+  onClearReset,
 }: AuthScreenProps) {
-  const [mode, setMode] = useState<'login' | 'register' | 'accept-invite'>(
-    inviteToken ? 'accept-invite' : 'login'
-  );
+  const [mode, setMode] = useState<
+    'login' | 'register' | 'accept-invite' | 'forgot-password' | 'reset-password'
+  >(resetToken ? 'reset-password' : inviteToken ? 'accept-invite' : 'login');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [displayName, setDisplayName] = useState('');
   const [organizationName, setOrganizationName] = useState('');
   const [tokenInput, setTokenInput] = useState(inviteToken ?? '');
+  const [resetTokenInput, setResetTokenInput] = useState(resetToken ?? '');
+  const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
   useEffect(() => {
-    if (inviteToken) {
+    if (resetToken) {
+      setResetTokenInput(resetToken);
+      setMode('reset-password');
+      setError(null);
+      setNotice(null);
+    } else if (inviteToken) {
       setTokenInput(inviteToken);
       setMode('accept-invite');
     }
-  }, [inviteToken]);
+  }, [inviteToken, resetToken]);
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     setError(null);
+    setNotice(null);
+
+    if (mode === 'forgot-password') {
+      setSubmitting(true);
+      try {
+        const res = await api.forgotPassword(email.trim());
+        if (res.smtp_configured) {
+          setNotice(
+            'If an account exists for that email, a one-time reset link has been queued for delivery.'
+          );
+        } else {
+          setNotice(
+            'SMTP email delivery is not configured on this server. Ask your Workspace Owner or Admin to generate a one-time password reset link in Workspace Settings → Members.'
+          );
+        }
+      } catch (err) {
+        setError(
+          err instanceof ApiError
+            ? err.message
+            : 'Unable to reach server. Please try again.'
+        );
+      } finally {
+        setSubmitting(false);
+      }
+      return;
+    }
+
+    if (mode === 'reset-password') {
+      if (password.length < 8 || password.length > 128) {
+        setError('New password must be between 8 and 128 characters.');
+        return;
+      }
+      if (password !== confirmPassword) {
+        setError('New password and confirmation do not match.');
+        return;
+      }
+      setSubmitting(true);
+      try {
+        await api.resetPassword({
+          token: resetTokenInput.trim(),
+          new_password: password,
+        });
+        onClearReset?.();
+        setResetTokenInput('');
+        setPassword('');
+        setConfirmPassword('');
+        setMode('login');
+        setNotice(
+          'Password updated and all prior sessions signed out. Sign in with your new password.'
+        );
+      } catch (err) {
+        setError(
+          err instanceof ApiError
+            ? err.message
+            : 'Unable to reset password. Please check your reset link.'
+        );
+      } finally {
+        setSubmitting(false);
+      }
+      return;
+    }
+
     setSubmitting(true);
     try {
       let auth: AuthResponse;
@@ -124,57 +198,107 @@ export function AuthScreen({
           )}
 
           <p className="text-center text-sm text-slate-600 dark:text-slate-300 mb-5">
-            {mode === 'accept-invite'
-              ? 'Accept your organization invitation to join the workspace.'
-              : mode === 'login'
-                ? 'Sign in to your workspace.'
-                : 'Create your account and initial project workspace.'}
+            {mode === 'forgot-password'
+              ? 'Request a one-time password reset link.'
+              : mode === 'reset-password'
+                ? 'Choose a new password for your Ashlar account.'
+                : mode === 'accept-invite'
+                  ? 'Accept your organization invitation to join the workspace.'
+                  : mode === 'login'
+                    ? 'Sign in to your workspace.'
+                    : 'Create your account and initial project workspace.'}
           </p>
 
-          <div className="grid grid-cols-3 gap-1 rounded-lg bg-slate-100 dark:bg-[#1E242B] p-1 mb-6">
-            <button
-              type="button"
-              onClick={() => {
-                setMode('login');
-                setError(null);
-              }}
-              className={`rounded-md py-1.5 text-xs font-medium transition-colors ${
-                mode === 'login'
-                  ? 'bg-white dark:bg-[#2A323D] text-slate-900 dark:text-slate-100 shadow-sm'
-                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
-              }`}
+          {mode === 'forgot-password' || mode === 'reset-password' ? (
+            <div className="mb-5 flex items-center justify-between text-xs">
+              <button
+                type="button"
+                onClick={() => {
+                  if (mode === 'reset-password') {
+                    onClearReset?.();
+                  }
+                  setMode('login');
+                  setError(null);
+                  setNotice(null);
+                }}
+                className="inline-flex items-center gap-1 font-medium text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-slate-100"
+              >
+                <ArrowLeft className="h-3.5 w-3.5" />
+                Back to Sign in
+              </button>
+              {mode === 'forgot-password' && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMode('reset-password');
+                    setError(null);
+                    setNotice(null);
+                  }}
+                  className="font-medium text-[#8c6b12] dark:text-[#D4AF37] hover:underline"
+                >
+                  Have a reset token?
+                </button>
+              )}
+            </div>
+          ) : (
+            <div className="grid grid-cols-3 gap-1 rounded-lg bg-slate-100 dark:bg-[#1E242B] p-1 mb-6">
+              <button
+                type="button"
+                onClick={() => {
+                  setMode('login');
+                  setError(null);
+                  setNotice(null);
+                }}
+                className={`rounded-md py-1.5 text-xs font-medium transition-colors ${
+                  mode === 'login'
+                    ? 'bg-white dark:bg-[#2A323D] text-slate-900 dark:text-slate-100 shadow-sm'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                }`}
+              >
+                Sign in
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setMode('register');
+                  setError(null);
+                  setNotice(null);
+                }}
+                className={`rounded-md py-1.5 text-xs font-medium transition-colors ${
+                  mode === 'register'
+                    ? 'bg-white dark:bg-[#2A323D] text-slate-900 dark:text-slate-100 shadow-sm'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                }`}
+              >
+                Create workspace
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setMode('accept-invite');
+                  setError(null);
+                  setNotice(null);
+                }}
+                className={`rounded-md py-1.5 text-xs font-medium transition-colors ${
+                  mode === 'accept-invite'
+                    ? 'bg-white dark:bg-[#2A323D] text-slate-900 dark:text-slate-100 shadow-sm'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                }`}
+              >
+                Accept invite
+              </button>
+            </div>
+          )}
+
+          {notice && (
+            <div
+              role="status"
+              className="mb-4 flex items-start gap-2 rounded-lg border border-emerald-300 dark:border-emerald-700/70 bg-emerald-50 dark:bg-emerald-950/40 px-3 py-2 text-xs text-emerald-800 dark:text-emerald-200"
             >
-              Sign in
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setMode('register');
-                setError(null);
-              }}
-              className={`rounded-md py-1.5 text-xs font-medium transition-colors ${
-                mode === 'register'
-                  ? 'bg-white dark:bg-[#2A323D] text-slate-900 dark:text-slate-100 shadow-sm'
-                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
-              }`}
-            >
-              Create workspace
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setMode('accept-invite');
-                setError(null);
-              }}
-              className={`rounded-md py-1.5 text-xs font-medium transition-colors ${
-                mode === 'accept-invite'
-                  ? 'bg-white dark:bg-[#2A323D] text-slate-900 dark:text-slate-100 shadow-sm'
-                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
-              }`}
-            >
-              Accept invite
-            </button>
-          </div>
+              <CheckCircle2 className="h-4 w-4 shrink-0 mt-0.5" />
+              <span>{notice}</span>
+            </div>
+          )}
 
           {mode === 'accept-invite' && (
             <p className="mb-4 rounded-lg border border-slate-200 dark:border-slate-700 bg-[#F8F9FA] dark:bg-[#1E242B] px-3 py-2 text-[11px] text-slate-600 dark:text-slate-300">
@@ -283,7 +407,27 @@ export function AuthScreen({
               </>
             )}
 
-            {mode !== 'accept-invite' && (
+            {mode === 'reset-password' && (
+              <div>
+                <label
+                  htmlFor="auth-reset-token"
+                  className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1"
+                >
+                  Reset token
+                </label>
+                <input
+                  id="auth-reset-token"
+                  type="text"
+                  required
+                  value={resetTokenInput}
+                  onChange={(e) => setResetTokenInput(e.target.value)}
+                  placeholder="Paste your one-time password reset token"
+                  className="w-full rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-[#1E242B] px-3 py-2 font-mono text-xs text-slate-900 dark:text-slate-100 focus:border-[#C59B27] focus:outline-none focus:ring-1 focus:ring-[#C59B27]"
+                />
+              </div>
+            )}
+
+            {mode !== 'accept-invite' && mode !== 'reset-password' && (
               <div>
                 <label
                   htmlFor="auth-email"
@@ -304,46 +448,87 @@ export function AuthScreen({
               </div>
             )}
 
-            <div>
-              <label
-                htmlFor="auth-password"
-                className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1"
-              >
-                Password
-              </label>
-              <div className="relative">
+            {mode !== 'forgot-password' && (
+              <div>
+                <div className="flex items-center justify-between mb-1">
+                  <label
+                    htmlFor="auth-password"
+                    className="block text-xs font-medium text-slate-700 dark:text-slate-300"
+                  >
+                    {mode === 'reset-password' ? 'New password' : 'Password'}
+                  </label>
+                  {mode === 'login' && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMode('forgot-password');
+                        setError(null);
+                        setNotice(null);
+                      }}
+                      className="text-[11px] font-medium text-[#8c6b12] dark:text-[#D4AF37] hover:underline"
+                    >
+                      Forgot password?
+                    </button>
+                  )}
+                </div>
+                <div className="relative">
+                  <input
+                    id="auth-password"
+                    type={showPassword ? 'text' : 'password'}
+                    required
+                    minLength={mode === 'login' ? undefined : 8}
+                    maxLength={mode === 'login' ? undefined : 128}
+                    autoComplete={
+                      mode === 'login' ? 'current-password' : 'new-password'
+                    }
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    placeholder={
+                      mode === 'login'
+                        ? 'Enter your password'
+                        : 'Minimum 8 characters'
+                    }
+                    className="w-full rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-[#1E242B] px-3 py-2 pr-9 text-sm text-slate-900 dark:text-slate-100 focus:border-[#C59B27] focus:outline-none focus:ring-1 focus:ring-[#C59B27]"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowPassword((prev) => !prev)}
+                    aria-label={showPassword ? 'Hide password' : 'Show password'}
+                    title={showPassword ? 'Hide password' : 'Show password'}
+                    className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-1 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+                  >
+                    {showPassword ? (
+                      <EyeOff className="h-4 w-4" />
+                    ) : (
+                      <Eye className="h-4 w-4" />
+                    )}
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {mode === 'reset-password' && (
+              <div>
+                <label
+                  htmlFor="auth-confirm-password"
+                  className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1"
+                >
+                  Confirm new password
+                </label>
                 <input
-                  id="auth-password"
+                  id="auth-confirm-password"
                   type={showPassword ? 'text' : 'password'}
                   required
-                  minLength={mode === 'login' ? undefined : 8}
-                  autoComplete={
-                    mode === 'login' ? 'current-password' : 'new-password'
-                  }
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  placeholder={
-                    mode === 'login'
-                      ? 'Enter your password'
-                      : 'Minimum 8 characters'
-                  }
-                  className="w-full rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-[#1E242B] px-3 py-2 pr-9 text-sm text-slate-900 dark:text-slate-100 focus:border-[#C59B27] focus:outline-none focus:ring-1 focus:ring-[#C59B27]"
+                  minLength={8}
+                  maxLength={128}
+                  autoComplete="new-password"
+                  value={confirmPassword}
+                  onChange={(e) => setConfirmPassword(e.target.value)}
+                  placeholder="Re-enter your new password"
+                  className="w-full rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-[#1E242B] px-3 py-2 text-sm text-slate-900 dark:text-slate-100 focus:border-[#C59B27] focus:outline-none focus:ring-1 focus:ring-[#C59B27]"
                 />
-                <button
-                  type="button"
-                  onClick={() => setShowPassword((prev) => !prev)}
-                  aria-label={showPassword ? 'Hide password' : 'Show password'}
-                  title={showPassword ? 'Hide password' : 'Show password'}
-                  className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-1 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
-                >
-                  {showPassword ? (
-                    <EyeOff className="h-4 w-4" />
-                  ) : (
-                    <Eye className="h-4 w-4" />
-                  )}
-                </button>
               </div>
-            </div>
+            )}
 
             {error && (
               <div
@@ -361,11 +546,15 @@ export function AuthScreen({
             >
               {submitting
                 ? 'Please wait…'
-                : mode === 'accept-invite'
-                  ? 'Join workspace'
-                  : mode === 'login'
-                    ? 'Sign in'
-                    : 'Create workspace'}
+                : mode === 'forgot-password'
+                  ? 'Request reset link'
+                  : mode === 'reset-password'
+                    ? 'Set new password'
+                    : mode === 'accept-invite'
+                      ? 'Join workspace'
+                      : mode === 'login'
+                        ? 'Sign in'
+                        : 'Create workspace'}
             </button>
           </form>
         </div>

@@ -9,6 +9,7 @@ import {
   Monitor,
   Moon,
   Plus,
+  Shield,
   Sun,
   Users,
 } from 'lucide-react';
@@ -65,6 +66,7 @@ interface TopBarProps {
   onOpenTeamTriage: () => void;
   onOpenGuide: () => void;
   onOpenWorkspaceSettings: (tab?: WorkspaceTab) => void;
+  onOpenAccountSecurity: () => void;
   onMarkNotificationRead: (id: string) => Promise<void>;
   onMarkAllNotificationsRead: () => Promise<void>;
   onRefreshNotifications?: () => Promise<void>;
@@ -95,6 +97,7 @@ export function TopBar({
   onOpenTeamTriage,
   onOpenGuide,
   onOpenWorkspaceSettings,
+  onOpenAccountSecurity,
   onMarkNotificationRead,
   onMarkAllNotificationsRead,
   onRefreshNotifications,
@@ -530,6 +533,19 @@ export function TopBar({
                       {auth.organization.name} · {auth.role}
                     </p>
                   </div>
+
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setUserMenuOpen(false);
+                      onOpenAccountSecurity();
+                    }}
+                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1E242B] transition-colors mb-1"
+                  >
+                    <Shield className="h-3.5 w-3.5 text-[#C59B27] dark:text-[#D4AF37]" />
+                    <span>Account &amp; Security</span>
+                  </button>
 
                   <button
                     type="button"

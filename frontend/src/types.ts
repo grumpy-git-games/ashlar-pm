@@ -539,3 +539,36 @@ export interface OutboundDelivery {
   delivered_at: string | null;
   created_at: string;
 }
+
+export interface ActiveSessionSummary {
+  id: string;
+  user_agent: string | null;
+  ip_address: string | null;
+  created_at: string;
+  last_seen_at: string;
+  expires_at: string;
+  is_current: boolean;
+}
+
+export interface RevokeOtherSessionsResponse {
+  revoked_count: number;
+}
+
+export interface ChangePasswordResponse {
+  status: string;
+  revoked_sessions: number;
+}
+
+export interface ForgotPasswordResponse {
+  status: string;
+  smtp_configured: boolean;
+}
+
+export interface ResetPasswordResponse {
+  status: string;
+}
+
+export interface PasswordResetLinkResponse {
+  reset_path: string;
+  expires_at: string;
+}
