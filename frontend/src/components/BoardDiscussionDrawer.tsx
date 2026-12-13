@@ -120,8 +120,9 @@ export function BoardDiscussionDrawer({
     [boardItems]
   );
 
-  // Clear ALL draft state whenever switching boards to eliminate confidential draft leakage
+  // Clear ALL draft & thread state whenever switching boards to eliminate confidential leakage
   useEffect(() => {
+    setThreads([]);
     setShowComposer(false);
     setNewTitle('');
     setNewBody('');
@@ -137,22 +138,27 @@ export function BoardDiscussionDrawer({
     setLightboxAtt(null);
   }, [board.id]);
 
-  const loadMessages = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const list = await api.listBoardMessages(board.id);
-      setThreads(list);
-    } catch (err) {
-      setError(
-        err instanceof ApiError
-          ? err.message
-          : 'Failed to load board discussion'
-      );
-    } finally {
-      setLoading(false);
-    }
-  }, [board.id]);
+  const loadMessages = useCallback(
+    async (options?: { preserveError?: boolean }) => {
+      setLoading(true);
+      if (!options?.preserveError) {
+        setError(null);
+      }
+      try {
+        const list = await api.listBoardMessages(board.id);
+        setThreads(list);
+      } catch (err) {
+        setError(
+          err instanceof ApiError
+            ? err.message
+            : 'Failed to load board discussion'
+        );
+      } finally {
+        setLoading(false);
+      }
+    },
+    [board.id]
+  );
 
   useEffect(() => {
     if (!open) return;
@@ -210,25 +216,36 @@ export function BoardDiscussionDrawer({
       return;
     }
 
+    let uploadFailedNames: string[] = [];
     if (createdId && filesToUpload.length > 0) {
-      const failedNames: string[] = [];
       for (const file of filesToUpload) {
         try {
           await api.uploadBoardMessageAttachment(createdId, file);
         } catch {
-          failedNames.push(file.name);
+          uploadFailedNames.push(file.name);
         }
       }
-      if (failedNames.length > 0) {
+      if (uploadFailedNames.length > 0) {
         setError(
-          `Note posted, but failed to upload: ${failedNames.join(', ')}. Use the Attach button on the note to retry.`
+          `Note posted, but failed to upload: ${uploadFailedNames.join(', ')}. Use the Attach button on the note to retry.`
         );
       }
     }
 
     try {
-      await Promise.all([loadMessages(), onMutated()]);
-      pushToast({ title: 'Board note posted', tone: 'success' });
+      await Promise.all([
+        loadMessages({ preserveError: uploadFailedNames.length > 0 }),
+        onMutated(),
+      ]);
+      if (uploadFailedNames.length > 0) {
+        pushToast({
+          title: 'Note posted with upload errors',
+          description: `Failed to upload: ${uploadFailedNames.join(', ')}`,
+          tone: 'error',
+        });
+      } else {
+        pushToast({ title: 'Board note posted', tone: 'success' });
+      }
     } finally {
       setPosting(false);
     }
@@ -264,25 +281,36 @@ export function BoardDiscussionDrawer({
       return;
     }
 
+    let uploadFailedNames: string[] = [];
     if (createdReplyId && filesToUpload.length > 0) {
-      const failedNames: string[] = [];
       for (const file of filesToUpload) {
         try {
           await api.uploadBoardMessageAttachment(createdReplyId, file);
         } catch {
-          failedNames.push(file.name);
+          uploadFailedNames.push(file.name);
         }
       }
-      if (failedNames.length > 0) {
+      if (uploadFailedNames.length > 0) {
         setError(
-          `Reply posted, but failed to upload: ${failedNames.join(', ')}. Use Attach on the reply to retry.`
+          `Reply posted, but failed to upload: ${uploadFailedNames.join(', ')}. Use Attach on the reply to retry.`
         );
       }
     }
 
     try {
-      await Promise.all([loadMessages(), onMutated()]);
-      pushToast({ title: 'Reply posted', tone: 'success' });
+      await Promise.all([
+        loadMessages({ preserveError: uploadFailedNames.length > 0 }),
+        onMutated(),
+      ]);
+      if (uploadFailedNames.length > 0) {
+        pushToast({
+          title: 'Reply posted with upload errors',
+          description: `Failed to upload: ${uploadFailedNames.join(', ')}`,
+          tone: 'error',
+        });
+      } else {
+        pushToast({ title: 'Reply posted', tone: 'success' });
+      }
     } finally {
       setPostingReply(false);
     }

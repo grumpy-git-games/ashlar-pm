@@ -287,6 +287,37 @@ async fn comment_edit_soft_delete_card_delete_and_immutability_trigger() {
     let revs = audit["revisions"].as_array().unwrap();
     assert_eq!(revs.len(), 5);
 
+    // Verify backward pagination (`before_seq`) pages cleanly from newest to oldest without duplicates.
+    let (page1_st, _, page1) = send_json(
+        &app,
+        Method::GET,
+        &format!("/api/v1/boards/{board_id}/communication-audit?limit=2"),
+        Some(&owner_cookie),
+        None,
+    )
+    .await;
+    assert_eq!(page1_st, StatusCode::OK);
+    let p1_revs = page1["revisions"].as_array().unwrap();
+    assert_eq!(p1_revs.len(), 2);
+    let oldest_p1_seq = p1_revs.last().unwrap()["seq"].as_i64().unwrap();
+
+    let (page2_st, _, page2) = send_json(
+        &app,
+        Method::GET,
+        &format!(
+            "/api/v1/boards/{board_id}/communication-audit?limit=2&before_seq={oldest_p1_seq}"
+        ),
+        Some(&owner_cookie),
+        None,
+    )
+    .await;
+    assert_eq!(page2_st, StatusCode::OK);
+    let p2_revs = page2["revisions"].as_array().unwrap();
+    assert_eq!(p2_revs.len(), 2);
+    assert!(p2_revs
+        .iter()
+        .all(|r| r["seq"].as_i64().unwrap() < oldest_p1_seq));
+
     // Check comment 1 trail (created -> edited -> deleted)
     let c1_revs: Vec<&Value> = revs
         .iter()

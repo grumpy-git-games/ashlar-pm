@@ -281,6 +281,10 @@ async fn outbox_worker_delivers_webhooks_retries_dead_letters_and_preserves_hr_i
     .await;
     let _slack_id = ch_slack["channel"]["id"].as_str().unwrap().to_string();
 
+    let generic_url = format!(
+        "https://ci.example.org/hooks/ashlar_{}",
+        Uuid::new_v4().simple()
+    );
     let (_, _, ch_generic) = send_json(
         &app,
         Method::POST,
@@ -289,7 +293,7 @@ async fn outbox_worker_delivers_webhooks_retries_dead_letters_and_preserves_hr_i
         Some(json!({
             "name": "Generic CI",
             "provider": "generic",
-            "target_url": "https://ci.example.org/hooks/ashlar_secret_9999",
+            "target_url": generic_url,
             "event_types": ["item.comment_added"]
         })),
     )
@@ -320,14 +324,21 @@ async fn outbox_worker_delivers_webhooks_retries_dead_letters_and_preserves_hr_i
     .await;
     assert_eq!(cmt_st, StatusCode::CREATED);
 
-    // Run worker once -> all 3 delivered, Generic HMAC signature verified!
-    let processed = process_due_deliveries(&state).await.unwrap();
+    // Run worker until all due deliveries (including our 3) are processed.
+    let mut processed = 0usize;
+    loop {
+        let batch = process_due_deliveries(&state).await.unwrap();
+        processed += batch;
+        if batch < 20 {
+            break;
+        }
+    }
     assert!(processed >= 3);
 
     let reqs = webhook_transport.captured();
     let generic_req = reqs
         .iter()
-        .find(|r| r.url == "https://ci.example.org/hooks/ashlar_secret_9999")
+        .find(|r| r.url == generic_url)
         .expect("generic webhook sent");
     let expected_sig = sign_generic_payload(&generic_secret, &generic_req.body_bytes);
     assert_eq!(

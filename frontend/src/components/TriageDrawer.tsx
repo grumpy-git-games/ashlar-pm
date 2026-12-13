@@ -59,11 +59,15 @@ export function TriageDrawer({
   const [linkingEntryId, setLinkingEntryId] = useState<string | null>(null);
   const [cardQuery, setCardQuery] = useState('');
 
-  // Reset form/selection state when switching boards
+  // Reset all draft & entry state when switching boards to prevent cross-board leakage
   useEffect(() => {
+    setEntries([]);
     setLinkingEntryId(null);
     setCardQuery('');
     setShowCreateForm(false);
+    setReporterLabel('');
+    setSummary('');
+    setDetails('');
     setError(null);
   }, [boardId]);
 

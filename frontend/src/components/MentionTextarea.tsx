@@ -295,9 +295,6 @@ export function MentionTextarea({
     <div className="relative">
       {showDropdown && (
         <div
-          id={listboxId}
-          role="listbox"
-          aria-label="Mention suggestions"
           className={`absolute left-0 z-30 w-full max-w-sm overflow-hidden rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#2A323D] shadow-xl ${
             openBelow ? 'top-full mt-1.5' : 'bottom-full mb-1.5'
           }`}
@@ -310,11 +307,16 @@ export function MentionTextarea({
               </span>
             )}
           </div>
-          <ul className="max-h-48 overflow-y-auto py-1">
+          <ul
+            id={listboxId}
+            role="listbox"
+            aria-label="Mention suggestions"
+            className="max-h-48 overflow-y-auto py-1"
+          >
             {matches.map((cand, idx) => {
               const selected = idx === activeIdx;
               return (
-                <li key={cand.id}>
+                <li key={cand.id} role="presentation">
                   <button
                     ref={(el) => {
                       optionRefs.current[idx] = el;

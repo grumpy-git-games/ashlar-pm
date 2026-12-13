@@ -60,6 +60,7 @@ interface BoardSettingsModalProps {
   togglingGamification: boolean;
   onToggleGamification: (enabled: boolean) => Promise<void>;
   onBoardUpdated: () => Promise<void>;
+  onSelfLockout?: () => Promise<void>;
   onClose: () => void;
 }
 
@@ -78,6 +79,7 @@ export function BoardSettingsModal({
   togglingGamification,
   onToggleGamification,
   onBoardUpdated,
+  onSelfLockout,
   onClose,
 }: BoardSettingsModalProps) {
   const { pushToast } = useToast();
@@ -171,10 +173,10 @@ export function BoardSettingsModal({
     async (
       filter: 'all' | 'item_comment' | 'board_message',
       actorUserId: string,
-      afterSeq?: number
+      beforeSeq?: number
     ) => {
       if (!canManageBoard) return;
-      const isLoadMore = afterSeq !== undefined;
+      const isLoadMore = beforeSeq !== undefined;
       if (isLoadMore) setLoadingMoreAudit(true);
       else setLoadingAudit(true);
       setError(null);
@@ -182,22 +184,23 @@ export function BoardSettingsModal({
         const res = await api.getBoardCommunicationAudit(board.id, {
           entity_type: filter === 'all' ? undefined : filter,
           actor_user_id: actorUserId || undefined,
-          after_seq: afterSeq,
+          before_seq: beforeSeq,
           limit: AUDIT_PAGE_SIZE,
         });
         if (isLoadMore) {
-          setAuditData((prev) =>
-            prev
-              ? {
-                  ...res,
-                  revisions: [...prev.revisions, ...res.revisions],
-                  deleted_attachments:
-                    res.deleted_attachments.length > 0
-                      ? res.deleted_attachments
-                      : prev.deleted_attachments,
-                }
-              : res
-          );
+          setAuditData((prev) => {
+            if (!prev) return res;
+            const seen = new Set(prev.revisions.map((r) => r.id));
+            const appended = res.revisions.filter((r) => !seen.has(r.id));
+            return {
+              ...res,
+              revisions: [...prev.revisions, ...appended],
+              deleted_attachments:
+                res.deleted_attachments.length > 0
+                  ? res.deleted_attachments
+                  : prev.deleted_attachments,
+            };
+          });
         } else {
           setAuditData(res);
         }
@@ -291,12 +294,23 @@ export function BoardSettingsModal({
 
   async function runBoardPatch(
     patch: Parameters<typeof api.updateBoard>[1],
-    toastTitle?: string
+    toastTitle?: string,
+    causesSelfLockout = false
   ): Promise<void> {
     setSettingsBusy(true);
     setError(null);
     try {
       await api.updateBoard(board.id, patch);
+      if (causesSelfLockout && onSelfLockout) {
+        onClose();
+        await onSelfLockout();
+        pushToast({
+          title: toastTitle ?? 'Board access updated',
+          description: 'You no longer have access to that restricted board.',
+          tone: 'info',
+        });
+        return;
+      }
       await onBoardUpdated();
       if (toastTitle) {
         pushToast({ title: toastTitle, tone: 'success' });
@@ -312,14 +326,18 @@ export function BoardSettingsModal({
     }
   }
 
-  async function handleVisibilityChange(nextVisibility: BoardVisibility) {
+  async function handleVisibilityChange(
+    nextVisibility: BoardVisibility,
+    causesSelfLockout = false
+  ) {
     if (nextVisibility === board.visibility) return;
     setPendingSelfLockout(null);
     await runBoardPatch(
       { visibility: nextVisibility },
       nextVisibility === 'restricted'
         ? 'Board switched to Restricted'
-        : 'Board switched to Org-wide'
+        : 'Board switched to Org-wide',
+      causesSelfLockout
     );
   }
 
@@ -890,18 +908,23 @@ export function BoardSettingsModal({
                   );
                 })}
 
-                {hasMoreAudit && auditData && (
+                {hasMoreAudit && auditData && auditData.revisions.length > 0 && (
                   <div className="flex justify-center pt-1">
                     <button
                       type="button"
                       disabled={loadingMoreAudit}
-                      onClick={() =>
-                        void loadAuditLog(
-                          auditFilter,
-                          auditActorId,
-                          auditData.next_after_seq
-                        )
-                      }
+                      onClick={() => {
+                        const oldestSeq =
+                          auditData.revisions[auditData.revisions.length - 1]
+                            ?.seq;
+                        if (oldestSeq !== undefined) {
+                          void loadAuditLog(
+                            auditFilter,
+                            auditActorId,
+                            oldestSeq
+                          );
+                        }
+                      }}
                       className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-[#1E242B] hover:border-[#C59B27] px-3.5 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 disabled:opacity-50"
                     >
                       {loadingMoreAudit ? 'Loading more…' : 'Load more'}
@@ -1047,7 +1070,9 @@ export function BoardSettingsModal({
                         busy={settingsBusy}
                         confirmMessage="You are not in an allowed team/member list — restricting will lock you out!"
                         confirmLabel="Restrict anyway"
-                        onConfirm={() => handleVisibilityChange('restricted')}
+                        onConfirm={() =>
+                          handleVisibilityChange('restricted', true)
+                        }
                         triggerClassName="rounded-md px-2.5 py-1 font-medium text-slate-500 dark:text-slate-400 hover:text-amber-700 dark:hover:text-amber-300"
                         triggerLabel="Restricted"
                       />
@@ -1092,7 +1117,7 @@ export function BoardSettingsModal({
                         onClick={async () => {
                           const patch = pendingSelfLockout.patch;
                           setPendingSelfLockout(null);
-                          await runBoardPatch(patch);
+                          await runBoardPatch(patch, 'Board access updated', true);
                         }}
                         className="rounded-md bg-amber-600 hover:bg-amber-700 px-2.5 py-1 text-[11px] font-semibold text-white disabled:opacity-50"
                       >

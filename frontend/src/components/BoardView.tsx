@@ -166,6 +166,7 @@ export function BoardView({
       collisionDetection={closestCorners}
       onDragStart={handleDragStart}
       onDragEnd={handleDragEnd}
+      onDragCancel={() => setActiveItemId(null)}
     >
       <div className="mx-auto max-w-[1600px] px-4 sm:px-6 pt-4 pb-6">
         {allFilteredOut && (

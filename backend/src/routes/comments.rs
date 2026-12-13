@@ -60,6 +60,7 @@ pub struct CommunicationAuditQuery {
     pub entity_id: Option<Uuid>,
     pub actor_user_id: Option<Uuid>,
     pub after_seq: Option<i64>,
+    pub before_seq: Option<i64>,
     pub limit: Option<i64>,
 }
 
@@ -706,6 +707,7 @@ pub async fn get_board_communication_audit(
     };
 
     let after_seq = query.after_seq.unwrap_or(0).max(0);
+    let before_seq = query.before_seq.unwrap_or(0).max(0);
     let limit = query.limit.unwrap_or(50).clamp(1, 200);
 
     let revisions = if after_seq > 0 {
@@ -742,6 +744,46 @@ pub async fn get_board_communication_audit(
         .bind(auth.organization_id)
         .bind(board_id)
         .bind(after_seq)
+        .bind(entity_type)
+        .bind(query.entity_id)
+        .bind(query.actor_user_id)
+        .bind(limit)
+        .fetch_all(&state.db)
+        .await?
+    } else if before_seq > 0 {
+        sqlx::query_as::<_, CommunicationRevision>(
+            r#"
+            SELECT
+                r.seq,
+                r.id,
+                r.organization_id,
+                r.board_id,
+                r.entity_type,
+                r.entity_id,
+                r.item_id,
+                r.action,
+                r.actor_user_id,
+                u.display_name AS actor_display_name,
+                u.email AS actor_email,
+                r.previous_body,
+                r.new_body,
+                r.reason,
+                r.created_at
+            FROM communication_revisions r
+            LEFT JOIN users u ON u.id = r.actor_user_id
+            WHERE r.organization_id = $1
+              AND r.board_id = $2
+              AND r.seq < $3
+              AND ($4::TEXT IS NULL OR r.entity_type = $4)
+              AND ($5::UUID IS NULL OR r.entity_id = $5)
+              AND ($6::UUID IS NULL OR r.actor_user_id = $6)
+            ORDER BY r.seq DESC
+            LIMIT $7
+            "#,
+        )
+        .bind(auth.organization_id)
+        .bind(board_id)
+        .bind(before_seq)
         .bind(entity_type)
         .bind(query.entity_id)
         .bind(query.actor_user_id)

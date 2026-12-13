@@ -84,7 +84,7 @@ const ROLE_CARDS: Array<{
       'Team Leaders and designated Co-Managers coordinate their department and boards.',
     capabilities: [
       'Manage roster membership and co-managers within their own department/team',
-      'Autonomously manage confidential restricted boards owned by their team (columns, fields, board webhooks, audit log, & access)',
+      'Autonomously manage confidential restricted boards owned by their team (columns, fields, board webhooks, & audit log)',
       'Receives calm in-app alerts when unassigned cards enter their team queue',
     ],
   },

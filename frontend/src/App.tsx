@@ -161,6 +161,8 @@ export default function App() {
 
   const [boards, setBoards] = useState<Board[]>([]);
   const [activeBoardId, setActiveBoardId] = useState<string | null>(null);
+  const activeBoardIdRef = useRef<string | null>(null);
+  activeBoardIdRef.current = activeBoardId;
   const [boardState, setBoardState] = useState<BoardStateResponse | null>(null);
   const [sprints, setSprints] = useState<Sprint[]>([]);
   const [selectedSprintId, setSelectedSprintId] = useState<string>('');
@@ -285,7 +287,14 @@ export default function App() {
   );
 
   const refreshActiveBoard = useCallback(async () => {
-    if (!activeBoardId) return;
+    if (!activeBoardId) {
+      const [boardList] = await Promise.all([
+        api.listBoards(),
+        loadOrgContext(),
+      ]);
+      setBoards(boardList);
+      return;
+    }
     const [boardList, state, sprintList] = await Promise.all([
       api.listBoards(),
       api.getBoardState(activeBoardId, filters.includeArchived),
@@ -485,7 +494,6 @@ export default function App() {
               ? loadErr.message
               : 'Unable to load workspace data. Please retry.'
           );
-          setUrlSyncReady(true);
         }
       }
     } catch (err) {
@@ -746,7 +754,6 @@ export default function App() {
           ? err.message
           : 'Unable to load workspace data. Please retry.'
       );
-      setUrlSyncReady(true);
     }
   }
 
@@ -796,7 +803,9 @@ export default function App() {
     setError(null);
     try {
       const loaded = await loadWorkspace(
-        activeBoardId ?? auth.default_board_id,
+        activeBoardId ??
+          pendingDeepLinkRef.current?.boardId ??
+          auth.default_board_id,
         {
           userId: auth.user.id,
           role: auth.role,
@@ -852,6 +861,7 @@ export default function App() {
   }
 
   async function handleSwitchOrg(orgId: string) {
+    moveSeqRef.current += 1;
     setError(null);
     try {
       const switched = await api.switchOrg(orgId);
@@ -868,6 +878,7 @@ export default function App() {
   }
 
   async function handleSwitchDemoUser(userId: string) {
+    moveSeqRef.current += 1;
     setSwitchingDemoUser(true);
     setError(null);
     setItemModalOpen(false);
@@ -921,14 +932,16 @@ export default function App() {
   async function handleSelectBoard(
     boardId: string
   ): Promise<BoardStateResponse | null> {
-    setActiveBoardId(boardId);
+    moveSeqRef.current += 1;
     setError(null);
     setShowBurndown(false);
     setFocusDiscussionMessageId(null);
     const keepFocus = auth?.role === 'member' && userTeamIds.size > 0;
-    setFilters({ ...EMPTY_FILTERS, myFocus: keepFocus });
     try {
-      return await loadBoardData(boardId, '', false);
+      const state = await loadBoardData(boardId, '', false);
+      setActiveBoardId(boardId);
+      setFilters({ ...EMPTY_FILTERS, myFocus: keepFocus });
+      return state;
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Failed to load board');
       return null;
@@ -1052,11 +1065,17 @@ export default function App() {
         chartSprintId ? loadBurndownForSprint(chartSprintId) : Promise.resolve(),
         refreshNotifications(),
       ]);
-      if (moveSeqRef.current === seq) {
+      if (
+        moveSeqRef.current === seq &&
+        activeBoardIdRef.current === targetBoardId
+      ) {
         setBoardState(freshState);
       }
     } catch (err) {
-      if (moveSeqRef.current === seq) {
+      if (
+        moveSeqRef.current === seq &&
+        activeBoardIdRef.current === targetBoardId
+      ) {
         setBoardState(previous);
       }
       setError(err instanceof ApiError ? err.message : 'Failed to move card');
@@ -1193,6 +1212,15 @@ export default function App() {
     let resolvedState = boardState;
     if (targetBoardId && targetBoardId !== activeBoardId) {
       resolvedState = await handleSelectBoard(targetBoardId);
+      if (!resolvedState) {
+        pushToast({
+          title: 'Board unavailable',
+          description:
+            'You may no longer have access to the board referenced by this notification.',
+          tone: 'error',
+        });
+        return;
+      }
     }
 
     const payloadMsgId =
@@ -1273,7 +1301,9 @@ export default function App() {
         categories={boardCategories}
         teams={teams}
         orgItemTypes={orgItemTypes}
-        activeBoard={boardState?.board ?? null}
+        activeBoard={
+          boards.find((b) => b.id === activeBoardId) ?? boardState?.board ?? null
+        }
         untriagedCount={boardState?.untriaged_feedback_count ?? 0}
         teamTriageCount={totalTeamTriageCount}
         notifications={notifications}
@@ -1496,6 +1526,15 @@ export default function App() {
           let resolvedState = boardState;
           if (targetBoardId !== activeBoardId) {
             resolvedState = await handleSelectBoard(targetBoardId);
+            if (!resolvedState) {
+              pushToast({
+                title: 'Board unavailable',
+                description:
+                  'Could not open the board for this team triage card.',
+                tone: 'error',
+              });
+              return;
+            }
           }
           const opened = await openItemWithArchivedFallback(
             targetBoardId,
@@ -1629,6 +1668,10 @@ export default function App() {
             togglingGamification={togglingGamification}
             onToggleGamification={handleToggleGamification}
             onBoardUpdated={refreshActiveBoard}
+            onSelfLockout={async () => {
+              setBoardSettingsOpen(false);
+              await loadWorkspace(undefined);
+            }}
             onClose={() => setBoardSettingsOpen(false)}
           />
 

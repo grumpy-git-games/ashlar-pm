@@ -633,6 +633,7 @@ export const api = {
       entity_id?: string;
       actor_user_id?: string;
       after_seq?: number;
+      before_seq?: number;
       limit?: number;
     }
   ): Promise<CommunicationAuditResponse> {
@@ -642,6 +643,9 @@ export const api = {
     if (params?.actor_user_id) sp.set('actor_user_id', params.actor_user_id);
     if (params?.after_seq !== undefined) {
       sp.set('after_seq', String(params.after_seq));
+    }
+    if (params?.before_seq !== undefined) {
+      sp.set('before_seq', String(params.before_seq));
     }
     if (params?.limit !== undefined) sp.set('limit', String(params.limit));
     const qs = sp.toString() ? `?${sp.toString()}` : '';

@@ -126,8 +126,13 @@ export function TopBar({
     setSelectedCategoryFilter('');
   }, [auth.organization.id]);
 
-  // Reset category filter if activeBoard (e.g. from notification/deep link/creation) isn't in the filtered category
+  // Reset category filter ONLY when activeBoard actually changes (e.g., via notification/deep link/creation)
+  // and does not match the currently selected category — never while a category switch is in flight.
+  const prevActiveBoardIdRef = useRef<string | null>(activeBoard?.id ?? null);
   useEffect(() => {
+    const nextId = activeBoard?.id ?? null;
+    if (nextId === prevActiveBoardIdRef.current) return;
+    prevActiveBoardIdRef.current = nextId;
     if (!selectedCategoryFilter || !activeBoard) return;
     const matches =
       selectedCategoryFilter === '__uncategorized__'
@@ -528,6 +533,7 @@ export function TopBar({
 
                   <button
                     type="button"
+                    role="menuitem"
                     onClick={() => {
                       setUserMenuOpen(false);
                       onOpenWorkspaceSettings('members');
@@ -552,6 +558,8 @@ export function TopBar({
                       <button
                         key={key}
                         type="button"
+                        role="menuitemradio"
+                        aria-checked={theme === key}
                         onClick={() => onChangeTheme(key)}
                         className={`flex flex-col items-center gap-1 rounded-lg py-1.5 text-[11px] font-medium transition-colors ${
                           theme === key
@@ -567,6 +575,7 @@ export function TopBar({
 
                   <button
                     type="button"
+                    role="menuitem"
                     onClick={() => {
                       setUserMenuOpen(false);
                       void onLogout();

@@ -277,7 +277,9 @@ export function ItemModal({
     [itemType, itemTypes]
   );
 
+  const extrasSeqRef = useRef(0);
   const loadItemExtras = useCallback(async (itemId: string) => {
+    const seq = ++extrasSeqRef.current;
     setLoadingExtras(true);
     setExtrasError(null);
     try {
@@ -288,6 +290,7 @@ export function ItemModal({
         api.listItemWatchers(itemId),
         api.listItemAttachments(itemId),
       ]);
+      if (extrasSeqRef.current !== seq) return;
 
       const [cRes, fbRes, subRes, watchRes, attRes] = results;
       const failedLabels: string[] = [];
@@ -313,7 +316,9 @@ export function ItemModal({
         );
       }
     } finally {
-      setLoadingExtras(false);
+      if (extrasSeqRef.current === seq) {
+        setLoadingExtras(false);
+      }
     }
   }, []);
 
