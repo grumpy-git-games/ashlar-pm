@@ -4,7 +4,7 @@ import {
   Archive,
   Calendar,
   CornerDownRight,
-  DollarSign,
+  GripVertical,
   ListChecks,
   Mail,
   MessageSquare,
@@ -48,9 +48,16 @@ function formatDealValue(cents: number): string {
   }).format(dollars);
 }
 
+function getLocalTodayIso(): string {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
 function isOverdueDate(dateStr: string): boolean {
-  const todayStr = new Date().toISOString().slice(0, 10);
-  return dateStr < todayStr;
+  return dateStr < getLocalTodayIso();
 }
 
 function formatCustomFieldValue(
@@ -138,15 +145,24 @@ export function KanbanCard({
     <div
       ref={setNodeRef}
       style={style}
-      {...attributes}
-      {...listeners}
-      onClick={() => onClick?.(item)}
-      className={`group cursor-grab active:cursor-grabbing rounded-lg border border-slate-200 dark:border-slate-700/90 bg-white dark:bg-[#2A323D] p-3 shadow-sm hover:border-[#C59B27]/70 dark:hover:border-[#D4AF37]/70 transition-colors ${
+      className={`group rounded-lg border border-slate-200 dark:border-slate-700/90 bg-white dark:bg-[#2A323D] p-3 shadow-sm hover:border-[#C59B27]/70 dark:hover:border-[#D4AF37]/70 transition-colors ${
         isDragging ? 'opacity-40' : item.archived_at ? 'opacity-70' : 'opacity-100'
       } ${isOverlay ? 'shadow-xl ring-2 ring-[#C59B27]/60' : ''}`}
     >
       <div className="flex items-center justify-between gap-2 mb-2">
-        <div className="flex items-center gap-1.5 min-w-0">
+        <div className="flex items-center gap-1 min-w-0">
+          {!isOverlay && (
+            <button
+              type="button"
+              {...attributes}
+              {...listeners}
+              aria-label={`Drag card: ${item.title}`}
+              title="Drag to reorder or move column"
+              className="touch-none -ml-1 rounded p-0.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-[#1E242B] dark:hover:text-slate-200 cursor-grab active:cursor-grabbing opacity-70 sm:opacity-40 sm:group-hover:opacity-100 focus:opacity-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#C59B27] shrink-0"
+            >
+              <GripVertical className="h-3.5 w-3.5" />
+            </button>
+          )}
           <span
             className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide truncate ${typeInfo.badgeClass}`}
           >
@@ -168,136 +184,142 @@ export function KanbanCard({
         </span>
       </div>
 
-      {item.parent_item_id && (
-        <div className="flex items-center gap-1 text-[10px] text-slate-500 dark:text-slate-400 mb-1 truncate">
-          <CornerDownRight className="h-2.5 w-2.5 shrink-0 text-[#C59B27] dark:text-[#D4AF37]" />
-          <span className="truncate">
-            Subtask of {parentTitle ?? 'Parent card'}
-          </span>
-        </div>
-      )}
+      <button
+        type="button"
+        onClick={() => onClick?.(item)}
+        className="block w-full text-left rounded-md focus:outline-none focus-visible:ring-2 focus-visible:ring-[#C59B27]"
+      >
+        {item.parent_item_id && (
+          <div className="flex items-center gap-1 text-[10px] text-slate-500 dark:text-slate-400 mb-1 truncate">
+            <CornerDownRight className="h-2.5 w-2.5 shrink-0 text-[#C59B27] dark:text-[#D4AF37]" />
+            <span className="truncate">
+              Subtask of {parentTitle ?? 'Parent card'}
+            </span>
+          </div>
+        )}
 
-      <h3 className="text-sm font-medium text-slate-900 dark:text-slate-100 leading-snug mb-1.5">
-        {item.title}
-      </h3>
+        <h3 className="text-sm font-medium text-slate-900 dark:text-slate-100 leading-snug mb-1.5 break-words line-clamp-3">
+          {item.title}
+        </h3>
 
-      {item.description && (
-        <p className="text-xs text-slate-500 dark:text-slate-400 line-clamp-2 mb-2">
-          {item.description}
-        </p>
-      )}
+        {item.description && (
+          <p className="text-xs text-slate-500 dark:text-slate-400 line-clamp-2 break-words mb-2">
+            {item.description}
+          </p>
+        )}
 
-      {visibleCustomFields.length > 0 && (
-        <div className="mt-1.5 flex flex-wrap items-center gap-1">
-          {visibleCustomFields.map(({ field, formatted }) => (
-            <span
-              key={field.id}
-              className="inline-flex items-center gap-1 rounded bg-slate-100 dark:bg-[#1E242B] border border-slate-200/80 dark:border-slate-700/80 px-1.5 py-0.5 text-[10px] text-slate-600 dark:text-slate-300"
-            >
-              <span className="text-slate-400 dark:text-slate-500">
-                {field.label}:
+        {visibleCustomFields.length > 0 && (
+          <div className="mt-1.5 flex flex-wrap items-center gap-1">
+            {visibleCustomFields.map(({ field, formatted }) => (
+              <span
+                key={field.id}
+                title={`${field.label}: ${formatted}`}
+                className="inline-flex max-w-full items-center gap-1 rounded bg-slate-100 dark:bg-[#1E242B] border border-slate-200/80 dark:border-slate-700/80 px-1.5 py-0.5 text-[10px] text-slate-600 dark:text-slate-300"
+              >
+                <span className="shrink-0 text-slate-400 dark:text-slate-500">
+                  {field.label}:
+                </span>
+                <span className="truncate font-medium text-slate-800 dark:text-slate-200">
+                  {formatted}
+                </span>
               </span>
-              <span className="font-medium text-slate-800 dark:text-slate-200">
-                {formatted}
+            ))}
+          </div>
+        )}
+
+        {hasAssignments && (
+          <div className="mt-2 flex flex-wrap items-center gap-1.5">
+            {teamName && (
+              <span className="inline-flex max-w-full items-center gap-1 rounded-full border border-slate-200 dark:border-slate-700 bg-[#F8F9FA] dark:bg-[#1E242B] px-2 py-0.5 text-[10px] font-medium text-slate-700 dark:text-slate-300">
+                <Users className="h-2.5 w-2.5 shrink-0 text-[#C59B27] dark:text-[#D4AF37]" />
+                <span className="truncate">{teamName}</span>
               </span>
-            </span>
-          ))}
-        </div>
-      )}
-
-      {hasAssignments && (
-        <div className="mt-2 flex flex-wrap items-center gap-1.5">
-          {teamName && (
-            <span className="inline-flex items-center gap-1 rounded-full border border-slate-200 dark:border-slate-700 bg-[#F8F9FA] dark:bg-[#1E242B] px-2 py-0.5 text-[10px] font-medium text-slate-700 dark:text-slate-300">
-              <Users className="h-2.5 w-2.5 text-[#C59B27] dark:text-[#D4AF37]" />
-              {teamName}
-            </span>
-          )}
-          {assigneeName ? (
-            <span className="inline-flex items-center gap-1 rounded-full border border-slate-200 dark:border-slate-700 bg-[#F8F9FA] dark:bg-[#1E242B] px-2 py-0.5 text-[10px] font-medium text-slate-700 dark:text-slate-200">
-              <User className="h-2.5 w-2.5 text-slate-400" />
-              {assigneeName}
-            </span>
-          ) : (
-            teamName && (
-              <span className="inline-flex items-center rounded-full bg-[#C59B27]/15 dark:bg-[#D4AF37]/20 px-2 py-0.5 text-[10px] font-semibold text-[#8c6b12] dark:text-[#D4AF37]">
-                Needs Assignee
+            )}
+            {assigneeName ? (
+              <span className="inline-flex max-w-full items-center gap-1 rounded-full border border-slate-200 dark:border-slate-700 bg-[#F8F9FA] dark:bg-[#1E242B] px-2 py-0.5 text-[10px] font-medium text-slate-700 dark:text-slate-200">
+                <User className="h-2.5 w-2.5 shrink-0 text-slate-400" />
+                <span className="truncate">{assigneeName}</span>
               </span>
-            )
-          )}
-        </div>
-      )}
+            ) : (
+              teamName && (
+                <span className="inline-flex items-center rounded-full bg-[#C59B27]/15 dark:bg-[#D4AF37]/20 px-2 py-0.5 text-[10px] font-semibold text-[#8c6b12] dark:text-[#D4AF37]">
+                  Needs Assignee
+                </span>
+              )
+            )}
+          </div>
+        )}
 
-      {hasDealInfo && (
-        <div className="mt-2 space-y-1 rounded-md border border-emerald-200/70 dark:border-emerald-800/50 bg-emerald-50/60 dark:bg-emerald-950/30 px-2.5 py-1.5">
-          {typeInfo.show_deal_fields && item.deal_value_cents !== null && (
-            <div className="flex items-center gap-1 text-xs font-semibold font-mono text-emerald-800 dark:text-emerald-300">
-              <DollarSign className="h-3.5 w-3.5 shrink-0" />
-              <span>{formatDealValue(item.deal_value_cents).replace(/^\$/, '')}</span>
-            </div>
-          )}
-          {item.deal_contact && (
-            <div className="flex items-center gap-1.5 text-[11px] text-slate-600 dark:text-slate-300 truncate">
-              <Mail className="h-3 w-3 shrink-0 text-slate-400" />
-              <span className="truncate">{item.deal_contact}</span>
-            </div>
-          )}
-        </div>
-      )}
+        {hasDealInfo && (
+          <div className="mt-2 space-y-1 rounded-md border border-emerald-200/70 dark:border-emerald-800/50 bg-emerald-50/60 dark:bg-emerald-950/30 px-2.5 py-1.5">
+            {typeInfo.show_deal_fields && item.deal_value_cents !== null && (
+              <div className="text-xs font-semibold font-mono text-emerald-800 dark:text-emerald-300">
+                {formatDealValue(item.deal_value_cents)}
+              </div>
+            )}
+            {item.deal_contact && (
+              <div className="flex items-center gap-1.5 text-[11px] text-slate-600 dark:text-slate-300 truncate">
+                <Mail className="h-3 w-3 shrink-0 text-slate-400" />
+                <span className="truncate">{item.deal_contact}</span>
+              </div>
+            )}
+          </div>
+        )}
 
-      {hasFooterMeta && (
-        <div className="mt-2 flex flex-wrap items-center gap-1.5 pt-2 border-t border-slate-100 dark:border-slate-700/60">
-          {item.subtask_total > 0 && (
-            <span
-              title={`${item.subtask_done} of ${item.subtask_total} linked subtasks done`}
-              className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-semibold ${
-                allSubtasksDone
-                  ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300'
-                  : 'bg-slate-100 text-slate-700 dark:bg-[#1E242B] dark:text-slate-200'
-              }`}
-            >
-              <ListChecks className="h-3 w-3" />
-              {item.subtask_done}/{item.subtask_total}
-            </span>
-          )}
-          {item.due_date && (
-            <span
-              className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-mono font-medium ${
-                overdue
-                  ? 'bg-rose-100 text-rose-800 dark:bg-rose-950/60 dark:text-rose-300'
-                  : 'bg-slate-100 text-slate-600 dark:bg-[#1E242B] dark:text-slate-300'
-              }`}
-            >
-              <Calendar className="h-2.5 w-2.5" />
-              {item.due_date}
-            </span>
-          )}
-          {typeInfo.show_story_points && item.story_points !== null && (
-            <span className="rounded bg-[#C59B27]/15 dark:bg-[#D4AF37]/20 px-1.5 py-0.5 text-[10px] font-mono font-semibold text-[#8c6b12] dark:text-[#D4AF37]">
-              {item.story_points} {item.story_points === 1 ? 'pt' : 'pts'}
-            </span>
-          )}
-          {item.severity && (
-            <span className="rounded bg-slate-100 dark:bg-[#1E242B] px-1.5 py-0.5 text-[10px] font-medium text-slate-600 dark:text-slate-300 capitalize">
-              {item.severity}
-            </span>
-          )}
-          {item.build_version && (
-            <span className="rounded bg-slate-100 dark:bg-[#1E242B] px-1.5 py-0.5 text-[10px] font-mono text-slate-600 dark:text-slate-300">
-              {item.build_version.startsWith('v')
-                ? item.build_version
-                : `v${item.build_version}`}
-            </span>
-          )}
-          {item.feedback_count > 0 && (
-            <span className="ml-auto inline-flex items-center gap-1 rounded-full bg-[#C59B27]/15 dark:bg-[#D4AF37]/20 px-2 py-0.5 text-[10px] font-semibold text-[#8c6b12] dark:text-[#D4AF37]">
-              <MessageSquare className="h-3 w-3" />
-              ×{item.feedback_count}{' '}
-              {item.feedback_count === 1 ? 'report' : 'reports'}
-            </span>
-          )}
-        </div>
-      )}
+        {hasFooterMeta && (
+          <div className="mt-2 flex flex-wrap items-center gap-1.5 pt-2 border-t border-slate-100 dark:border-slate-700/60">
+            {item.subtask_total > 0 && (
+              <span
+                title={`${item.subtask_done} of ${item.subtask_total} linked subtasks done`}
+                className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                  allSubtasksDone
+                    ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300'
+                    : 'bg-slate-100 text-slate-700 dark:bg-[#1E242B] dark:text-slate-200'
+                }`}
+              >
+                <ListChecks className="h-3 w-3" />
+                {item.subtask_done}/{item.subtask_total}
+              </span>
+            )}
+            {item.due_date && (
+              <span
+                className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-mono font-medium ${
+                  overdue
+                    ? 'bg-rose-100 text-rose-800 dark:bg-rose-950/60 dark:text-rose-300'
+                    : 'bg-slate-100 text-slate-600 dark:bg-[#1E242B] dark:text-slate-300'
+                }`}
+              >
+                <Calendar className="h-2.5 w-2.5" />
+                {item.due_date}
+              </span>
+            )}
+            {typeInfo.show_story_points && item.story_points !== null && (
+              <span className="rounded bg-[#C59B27]/15 dark:bg-[#D4AF37]/20 px-1.5 py-0.5 text-[10px] font-mono font-semibold text-[#8c6b12] dark:text-[#D4AF37]">
+                {item.story_points} {item.story_points === 1 ? 'pt' : 'pts'}
+              </span>
+            )}
+            {item.severity && (
+              <span className="rounded bg-slate-100 dark:bg-[#1E242B] px-1.5 py-0.5 text-[10px] font-medium text-slate-600 dark:text-slate-300 capitalize">
+                {item.severity}
+              </span>
+            )}
+            {item.build_version && (
+              <span className="rounded bg-slate-100 dark:bg-[#1E242B] px-1.5 py-0.5 text-[10px] font-mono text-slate-600 dark:text-slate-300">
+                {item.build_version.startsWith('v')
+                  ? item.build_version
+                  : `v${item.build_version}`}
+              </span>
+            )}
+            {item.feedback_count > 0 && (
+              <span className="ml-auto inline-flex items-center gap-1 rounded-full bg-[#C59B27]/15 dark:bg-[#D4AF37]/20 px-2 py-0.5 text-[10px] font-semibold text-[#8c6b12] dark:text-[#D4AF37]">
+                <MessageSquare className="h-3 w-3" />
+                ×{item.feedback_count}{' '}
+                {item.feedback_count === 1 ? 'report' : 'reports'}
+              </span>
+            )}
+          </div>
+        )}
+      </button>
     </div>
   );
 }

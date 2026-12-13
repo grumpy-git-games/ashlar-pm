@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { RefreshCw, X } from 'lucide-react';
+import { Plus, RefreshCw, X } from 'lucide-react';
 import { api, ApiError } from './api';
 import { AshlarIcon } from './components/AshlarIcon';
 import { AuthScreen } from './components/AuthScreen';
@@ -135,6 +135,8 @@ export default function App() {
     readDeepLinkFromUrl()
   );
   const lastNotifRefreshRef = useRef<number>(0);
+  const moveSeqRef = useRef<number>(0);
+  const [createBoardOpenSignal, setCreateBoardOpenSignal] = useState(0);
 
   const [inviteToken, setInviteToken] = useState<string | null>(() =>
     readInviteTokenFromUrl()
@@ -999,12 +1001,38 @@ export default function App() {
     }
   }
 
+  async function handleResetAllFilters() {
+    const hadArchived = filters.includeArchived;
+    setFilters(EMPTY_FILTERS);
+    if (selectedSprintId) {
+      setSelectedSprintId('');
+      const chartTarget =
+        sprints.find((s) => s.status === 'active')?.id ||
+        sprints[0]?.id ||
+        null;
+      void loadBurndownForSprint(chartTarget);
+    }
+    if (hadArchived && activeBoardId) {
+      try {
+        const state = await api.getBoardState(activeBoardId, false);
+        setBoardState(state);
+      } catch (err) {
+        setError(
+          err instanceof ApiError ? err.message : 'Failed to reload board'
+        );
+      }
+    }
+  }
+
   async function handleMoveItem(
     itemId: string,
     targetColumnId: string,
     targetPosition: number
   ) {
     if (!boardState || !activeBoardId) return;
+    const seq = ++moveSeqRef.current;
+    const targetBoardId = activeBoardId;
+    const includeArchived = filters.includeArchived;
     const previous = boardState;
     setBoardState(
       applyOptimisticMove(boardState, itemId, targetColumnId, targetPosition)
@@ -1014,9 +1042,23 @@ export default function App() {
         target_column_id: targetColumnId,
         target_position: targetPosition,
       });
-      await refreshActiveBoard();
+      const chartSprintId =
+        selectedSprintId ||
+        sprints.find((s) => s.status === 'active')?.id ||
+        sprints[0]?.id ||
+        null;
+      const [freshState] = await Promise.all([
+        api.getBoardState(targetBoardId, includeArchived),
+        chartSprintId ? loadBurndownForSprint(chartSprintId) : Promise.resolve(),
+        refreshNotifications(),
+      ]);
+      if (moveSeqRef.current === seq) {
+        setBoardState(freshState);
+      }
     } catch (err) {
-      setBoardState(previous);
+      if (moveSeqRef.current === seq) {
+        setBoardState(previous);
+      }
       setError(err instanceof ApiError ? err.message : 'Failed to move card');
     }
   }
@@ -1249,6 +1291,7 @@ export default function App() {
         theme={theme}
         onChangeTheme={setTheme}
         onLogout={handleLogout}
+        createBoardOpenSignal={createBoardOpenSignal}
       />
 
       {error && (
@@ -1306,6 +1349,7 @@ export default function App() {
           />
           <BoardFilterBar
             filters={filters}
+            selectedSprintId={selectedSprintId}
             itemTypes={boardState.item_types ?? orgItemTypes}
             teams={teams}
             userTeamNames={userTeamNames}
@@ -1313,6 +1357,7 @@ export default function App() {
             buildVersions={buildVersions}
             searchInputRef={searchInputRef}
             onChange={(next) => void handleFiltersChange(next)}
+            onClearAll={() => void handleResetAllFilters()}
           />
           <BoardView
             boardState={filteredBoardState}
@@ -1330,13 +1375,26 @@ export default function App() {
               setModalColumnId(item.column_id);
               setItemModalOpen(true);
             }}
+            onResetFilters={() => void handleResetAllFilters()}
           />
         </>
       ) : (
-        <div className="p-8 text-center text-sm text-slate-500 dark:text-slate-400">
-          {workspaceLoadFailed
-            ? 'Could not load boards. Use Retry above to try again.'
-            : 'Select or create a board to get started.'}
+        <div className="mx-auto max-w-md px-6 py-16 text-center space-y-4">
+          <p className="text-sm text-slate-500 dark:text-slate-400">
+            {workspaceLoadFailed
+              ? 'Could not load boards. Use Retry above to try again.'
+              : 'No boards yet. Create your first board to get started.'}
+          </p>
+          {!workspaceLoadFailed && (
+            <button
+              type="button"
+              onClick={() => setCreateBoardOpenSignal((n) => n + 1)}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-[#C59B27] hover:bg-[#b58d20] dark:bg-[#D4AF37] dark:hover:bg-[#c5a028] px-4 py-2 text-xs font-semibold text-slate-950 transition-colors"
+            >
+              <Plus className="h-4 w-4" />
+              Create Board
+            </button>
+          )}
         </div>
       )}
 

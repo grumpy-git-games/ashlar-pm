@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   BookOpen,
   Building2,
@@ -11,7 +11,6 @@ import {
   Plus,
   Sun,
   Users,
-  X,
 } from 'lucide-react';
 import type {
   AuthResponse,
@@ -28,6 +27,7 @@ import type {
 import type { ThemePreference } from '../hooks/useTheme';
 import { BOARD_STARTER_PRESETS, type BoardStarterPreset } from '../utils/itemMeta';
 import { AshlarIcon } from './AshlarIcon';
+import { ModalCloseButton, ModalShell } from './ModalShell';
 import { NotificationsPopover } from './NotificationsPopover';
 import type { WorkspaceTab } from './WorkspaceSettingsModal';
 
@@ -72,6 +72,7 @@ interface TopBarProps {
   theme: ThemePreference;
   onChangeTheme: (pref: ThemePreference) => void;
   onLogout: () => Promise<void>;
+  createBoardOpenSignal?: number;
 }
 
 export function TopBar({
@@ -101,9 +102,11 @@ export function TopBar({
   theme,
   onChangeTheme,
   onLogout,
+  createBoardOpenSignal,
 }: TopBarProps) {
   const isOrgAdmin = auth.role === 'owner' || auth.role === 'admin';
   const [userMenuOpen, setUserMenuOpen] = useState(false);
+  const userMenuRef = useRef<HTMLDivElement>(null);
   const [selectedCategoryFilter, setSelectedCategoryFilter] = useState<string>('');
 
   // Create Board modal state
@@ -117,6 +120,60 @@ export function TopBar({
   const [newBoardTeamIds, setNewBoardTeamIds] = useState<string[]>([]);
   const [creatingBoard, setCreatingBoard] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
+
+  // Reset category filter when switching organizations
+  useEffect(() => {
+    setSelectedCategoryFilter('');
+  }, [auth.organization.id]);
+
+  // Reset category filter if activeBoard (e.g. from notification/deep link/creation) isn't in the filtered category
+  useEffect(() => {
+    if (!selectedCategoryFilter || !activeBoard) return;
+    const matches =
+      selectedCategoryFilter === '__uncategorized__'
+        ? !activeBoard.category_id
+        : activeBoard.category_id === selectedCategoryFilter;
+    if (!matches) {
+      setSelectedCategoryFilter('');
+    }
+  }, [activeBoard, selectedCategoryFilter]);
+
+  // Dismiss User Menu on outside click or Escape (no fixed backdrop trapped in backdrop-blur header)
+  useEffect(() => {
+    if (!userMenuOpen) return;
+    const handleMouseDown = (e: MouseEvent) => {
+      if (
+        userMenuRef.current &&
+        !userMenuRef.current.contains(e.target as Node)
+      ) {
+        setUserMenuOpen(false);
+      }
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setUserMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleMouseDown);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handleMouseDown);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [userMenuOpen]);
+
+  // Allow empty-workspace CTA in App.tsx to open the Create Board modal
+  const lastSignalRef = useRef<number>(createBoardOpenSignal ?? 0);
+  useEffect(() => {
+    if (
+      createBoardOpenSignal &&
+      createBoardOpenSignal !== lastSignalRef.current
+    ) {
+      lastSignalRef.current = createBoardOpenSignal;
+      openCreateBoardModal();
+    }
+  }, [createBoardOpenSignal]);
 
   const visibleBoards = useMemo(() => {
     if (!selectedCategoryFilter) return boards;
@@ -236,6 +293,15 @@ export function TopBar({
       };
 
       await onCreateBoard(payload);
+      if (
+        selectedCategoryFilter &&
+        ((selectedCategoryFilter === '__uncategorized__' &&
+          Boolean(payload.category_id)) ||
+          (selectedCategoryFilter !== '__uncategorized__' &&
+            payload.category_id !== selectedCategoryFilter))
+      ) {
+        setSelectedCategoryFilter('');
+      }
       setNewBoardName('');
       setBoardModalOpen(false);
     } catch (err) {
@@ -409,8 +475,14 @@ export function TopBar({
 
           <button
             type="button"
+            disabled={!activeBoard}
             onClick={onOpenNewItem}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-[#C59B27] hover:bg-[#b58d20] dark:bg-[#D4AF37] dark:hover:bg-[#c5a028] px-2.5 sm:px-3 py-1.5 text-xs font-semibold text-slate-950 transition-colors"
+            title={
+              activeBoard
+                ? 'Create a new card (N)'
+                : 'Create or select a board first'
+            }
+            className="inline-flex items-center gap-1.5 rounded-lg bg-[#C59B27] hover:bg-[#b58d20] dark:bg-[#D4AF37] dark:hover:bg-[#c5a028] px-2.5 sm:px-3 py-1.5 text-xs font-semibold text-slate-950 transition-colors disabled:opacity-45 disabled:cursor-not-allowed"
           >
             <Plus className="h-3.5 w-3.5" />
             <span className="hidden sm:inline">New Card</span>
@@ -419,10 +491,13 @@ export function TopBar({
             </kbd>
           </button>
 
-          <div className="relative">
+          <div ref={userMenuRef} className="relative">
             <button
               type="button"
               onClick={() => setUserMenuOpen((prev) => !prev)}
+              aria-expanded={userMenuOpen}
+              aria-haspopup="menu"
+              aria-label="User menu"
               className="inline-flex items-center gap-2 rounded-lg border border-slate-200 dark:border-slate-600 px-2 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1E242B] transition-colors"
             >
               <span className="flex h-5 w-5 items-center justify-center rounded-full bg-[#C59B27]/20 text-[11px] font-semibold text-[#9a7615] dark:text-[#D4AF37]">
@@ -435,12 +510,10 @@ export function TopBar({
             </button>
 
             {userMenuOpen && (
-              <>
-                <div
-                  className="fixed inset-0 z-10"
-                  onClick={() => setUserMenuOpen(false)}
-                />
-                <div className="absolute right-0 z-20 mt-2 w-60 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#2A323D] p-2 shadow-lg">
+              <div
+                role="menu"
+                className="absolute right-0 z-30 mt-2 w-60 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#2A323D] p-2 shadow-lg"
+              >
                   <div className="px-2.5 py-2 border-b border-slate-100 dark:border-slate-700/80 mb-2">
                     <p className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate">
                       {auth.user.display_name}
@@ -504,36 +577,38 @@ export function TopBar({
                     <span>Sign out</span>
                   </button>
                 </div>
-              </>
             )}
           </div>
         </div>
       </div>
 
-      {/* Create Board Modal with Starter Presets */}
-      {boardModalOpen && (
-        <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/55 p-4">
-          <div className="w-full max-w-xl max-h-[90vh] overflow-y-auto rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#2A323D] p-6 shadow-xl space-y-4">
-            <div className="flex items-center justify-between">
-              <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
-                Create Board
-              </h2>
-              <button
-                type="button"
-                onClick={() => setBoardModalOpen(false)}
-                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-[#1E242B] dark:hover:text-slate-200"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
+      {/* Create Board Modal with Starter Presets (portaled via ModalShell) */}
+      <ModalShell
+        open={boardModalOpen}
+        onRequestClose={() => setBoardModalOpen(false)}
+        labelledBy="create-board-modal-title"
+        panelClassName="w-full max-w-xl max-h-[90vh] overflow-y-auto rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#2A323D] p-6 shadow-xl space-y-4 outline-none"
+      >
+        <div className="flex items-center justify-between">
+          <h2
+            id="create-board-modal-title"
+            className="text-base font-semibold text-slate-900 dark:text-slate-100"
+          >
+            Create Board
+          </h2>
+          <ModalCloseButton onClick={() => setBoardModalOpen(false)} />
+        </div>
 
-            {createError && (
-              <div className="rounded-lg border border-red-300 dark:border-red-800 bg-red-50 dark:bg-red-950/40 px-3 py-2 text-xs text-red-700 dark:text-red-300">
-                {createError}
-              </div>
-            )}
+        {createError && (
+          <div
+            role="alert"
+            className="rounded-lg border border-red-300 dark:border-red-800 bg-red-50 dark:bg-red-950/40 px-3 py-2 text-xs text-red-700 dark:text-red-300"
+          >
+            {createError}
+          </div>
+        )}
 
-            <form onSubmit={handleCreateBoard} className="space-y-4">
+        <form onSubmit={handleCreateBoard} className="space-y-4">
               <div>
                 <p className="text-xs font-medium text-slate-700 dark:text-slate-300 mb-2">
                   Starter Preset
@@ -720,9 +795,7 @@ export function TopBar({
                 </button>
               </div>
             </form>
-          </div>
-        </div>
-      )}
+      </ModalShell>
     </header>
   );
 }
