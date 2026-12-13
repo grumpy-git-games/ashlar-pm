@@ -32,10 +32,14 @@ import {
   isImageContentType,
   SafeMarkdown,
 } from '../utils/safeMarkdown';
+import { ConfirmAction } from './ConfirmAction';
 import {
+  filterBoardMentionAudience,
   MentionTextarea,
   resolveMentionsFromBody,
 } from './MentionTextarea';
+import { ModalCloseButton, ModalShell } from './ModalShell';
+import { useToast } from './ToastProvider';
 
 interface BoardDiscussionDrawerProps {
   open: boolean;
@@ -48,6 +52,7 @@ interface BoardDiscussionDrawerProps {
   focusMessageId?: string | null;
   onClose: () => void;
   onOpenItem: (item: Item) => void;
+  onOpenItemById?: (itemId: string) => Promise<void>;
   onMutated: () => Promise<void>;
 }
 
@@ -65,8 +70,10 @@ export function BoardDiscussionDrawer({
   focusMessageId,
   onClose,
   onOpenItem,
+  onOpenItemById,
   onMutated,
 }: BoardDiscussionDrawerProps) {
+  const { pushToast } = useToast();
   const [threads, setThreads] = useState<BoardMessageThread[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -83,16 +90,9 @@ export function BoardDiscussionDrawer({
   // Reply state
   const [replyingToId, setReplyingToId] = useState<string | null>(null);
   const [replyBody, setReplyBody] = useState('');
+  const [replyFiles, setReplyFiles] = useState<File[]>([]);
   const [postingReply, setPostingReply] = useState(false);
-
-  // Scroll to and highlight focused deep-linked message
-  useEffect(() => {
-    if (!open || !focusMessageId || loading) return;
-    const el = document.getElementById(`board-msg-${focusMessageId}`);
-    if (el) {
-      el.scrollIntoView({ behavior: 'smooth', block: 'center' });
-    }
-  }, [open, focusMessageId, loading, threads]);
+  const replyFileInputRef = useRef<HTMLInputElement>(null);
 
   // Edit state
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -100,19 +100,42 @@ export function BoardDiscussionDrawer({
   const [editBody, setEditBody] = useState('');
   const [savingEdit, setSavingEdit] = useState(false);
 
-  // Busy actions (pin, delete, promote, attachment)
+  // Busy actions (pin, delete, promote, attachment) & lightbox
   const [busyId, setBusyId] = useState<string | null>(null);
   const [uploadingMsgId, setUploadingMsgId] = useState<string | null>(null);
+  const [lightboxAtt, setLightboxAtt] = useState<AttachmentRecord | null>(null);
 
   const canManage = useMemo(
     () => canUserManageBoard(board, teams, currentUserId, currentUserRole),
     [board, teams, currentUserId, currentUserRole]
   );
 
+  const authorizedAudience = useMemo(
+    () => filterBoardMentionAudience(board, members, teams),
+    [board, members, teams]
+  );
+
   const itemsById = useMemo(
     () => new Map(boardItems.map((i) => [i.id, i])),
     [boardItems]
   );
+
+  // Clear ALL draft state whenever switching boards to eliminate confidential draft leakage
+  useEffect(() => {
+    setShowComposer(false);
+    setNewTitle('');
+    setNewBody('');
+    setNewPinned(false);
+    setPendingFiles([]);
+    setReplyingToId(null);
+    setReplyBody('');
+    setReplyFiles([]);
+    setEditingId(null);
+    setEditTitle('');
+    setEditBody('');
+    setError(null);
+    setLightboxAtt(null);
+  }, [board.id]);
 
   const loadMessages = useCallback(async () => {
     setLoading(true);
@@ -135,39 +158,77 @@ export function BoardDiscussionDrawer({
     if (!open) return;
     setEditingId(null);
     setReplyingToId(null);
+    setReplyFiles([]);
     void loadMessages();
   }, [open, loadMessages]);
 
-  if (!open) return null;
+  // Scroll to and highlight focused deep-linked message
+  useEffect(() => {
+    if (!open || !focusMessageId || loading) return;
+    const el = document.getElementById(`board-msg-${focusMessageId}`);
+    if (el) {
+      el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+  }, [open, focusMessageId, loading, threads]);
 
   async function handleCreateNote(e?: React.FormEvent) {
     e?.preventDefault();
     if (!newBody.trim()) return;
     setPosting(true);
     setError(null);
+
+    const filesToUpload = [...pendingFiles];
+    let createdId: string | null = null;
     try {
-      const mentions = resolveMentionsFromBody(newBody, members, teams);
+      const mentions = resolveMentionsFromBody(
+        newBody,
+        authorizedAudience.members,
+        authorizedAudience.teams
+      );
       const created = await api.createBoardMessage(board.id, {
         title: newTitle.trim() || null,
         body: newBody.trim(),
         is_pinned: canManage ? newPinned : false,
         ...mentions,
       });
+      createdId = created.id;
 
-      for (const file of pendingFiles) {
-        await api.uploadBoardMessageAttachment(created.id, file);
-      }
-
+      // Clear composer immediately after note creation so a failed attachment upload
+      // can never trigger duplicate note creation on retry.
       setNewTitle('');
       setNewBody('');
       setNewPinned(false);
       setPendingFiles([]);
       setShowComposer(false);
-      await Promise.all([loadMessages(), onMutated()]);
     } catch (err) {
       setError(
-        err instanceof ApiError ? err.message : 'Failed to post discussion note'
+        err instanceof ApiError
+          ? err.message
+          : 'Failed to post discussion note'
       );
+      setPosting(false);
+      return;
+    }
+
+    if (createdId && filesToUpload.length > 0) {
+      const failedNames: string[] = [];
+      for (const file of filesToUpload) {
+        try {
+          await api.uploadBoardMessageAttachment(createdId, file);
+        } catch {
+          failedNames.push(file.name);
+        }
+      }
+      if (failedNames.length > 0) {
+        setError(
+          `Note posted, but failed to upload: ${failedNames.join(', ')}. Use the Attach button on the note to retry.`
+        );
+      }
+    }
+
+    try {
+      await Promise.all([loadMessages(), onMutated()]);
+      pushToast({ title: 'Board note posted', tone: 'success' });
     } finally {
       setPosting(false);
     }
@@ -177,20 +238,51 @@ export function BoardDiscussionDrawer({
     if (!replyBody.trim()) return;
     setPostingReply(true);
     setError(null);
+
+    const filesToUpload = [...replyFiles];
+    let createdReplyId: string | null = null;
     try {
-      const mentions = resolveMentionsFromBody(replyBody, members, teams);
-      await api.createBoardMessage(board.id, {
+      const mentions = resolveMentionsFromBody(
+        replyBody,
+        authorizedAudience.members,
+        authorizedAudience.teams
+      );
+      const created = await api.createBoardMessage(board.id, {
         parent_message_id: parentId,
         body: replyBody.trim(),
         ...mentions,
       });
+      createdReplyId = created.id;
       setReplyBody('');
+      setReplyFiles([]);
       setReplyingToId(null);
-      await Promise.all([loadMessages(), onMutated()]);
     } catch (err) {
       setError(
         err instanceof ApiError ? err.message : 'Failed to post reply'
       );
+      setPostingReply(false);
+      return;
+    }
+
+    if (createdReplyId && filesToUpload.length > 0) {
+      const failedNames: string[] = [];
+      for (const file of filesToUpload) {
+        try {
+          await api.uploadBoardMessageAttachment(createdReplyId, file);
+        } catch {
+          failedNames.push(file.name);
+        }
+      }
+      if (failedNames.length > 0) {
+        setError(
+          `Reply posted, but failed to upload: ${failedNames.join(', ')}. Use Attach on the reply to retry.`
+        );
+      }
+    }
+
+    try {
+      await Promise.all([loadMessages(), onMutated()]);
+      pushToast({ title: 'Reply posted', tone: 'success' });
     } finally {
       setPostingReply(false);
     }
@@ -216,6 +308,7 @@ export function BoardDiscussionDrawer({
       });
       setEditingId(null);
       await loadMessages();
+      pushToast({ title: 'Message updated', tone: 'success' });
     } catch (err) {
       setError(
         err instanceof ApiError ? err.message : 'Failed to update message'
@@ -231,6 +324,10 @@ export function BoardDiscussionDrawer({
     try {
       await api.updateBoardMessage(msg.id, { is_pinned: !msg.is_pinned });
       await loadMessages();
+      pushToast({
+        title: msg.is_pinned ? 'Note unpinned' : 'Note pinned to top',
+        tone: 'info',
+      });
     } catch (err) {
       setError(
         err instanceof ApiError ? err.message : 'Failed to update pin status'
@@ -246,6 +343,7 @@ export function BoardDiscussionDrawer({
     try {
       await api.deleteBoardMessage(messageId);
       await loadMessages();
+      pushToast({ title: 'Message removed', tone: 'info' });
     } catch (err) {
       setError(
         err instanceof ApiError ? err.message : 'Failed to delete message'
@@ -259,8 +357,17 @@ export function BoardDiscussionDrawer({
     setBusyId(msg.id);
     setError(null);
     try {
-      await api.promoteBoardMessage(msg.id, {});
+      const promoted = await api.promoteBoardMessage(msg.id, {});
       await Promise.all([loadMessages(), onMutated()]);
+      pushToast({
+        title: 'Turned note into card',
+        description: promoted.item.title,
+        tone: 'success',
+        action: {
+          label: 'Open Card',
+          onClick: () => onOpenItem(promoted.item),
+        },
+      });
     } catch (err) {
       setError(
         err instanceof ApiError
@@ -272,7 +379,10 @@ export function BoardDiscussionDrawer({
     }
   }
 
-  async function handleUploadToMessage(messageId: string, files: FileList | null) {
+  async function handleUploadToMessage(
+    messageId: string,
+    files: FileList | null
+  ) {
     if (!files || files.length === 0) return;
     setUploadingMsgId(messageId);
     setError(null);
@@ -281,6 +391,7 @@ export function BoardDiscussionDrawer({
         await api.uploadBoardMessageAttachment(messageId, file);
       }
       await loadMessages();
+      pushToast({ title: 'Attachment uploaded', tone: 'success' });
     } catch (err) {
       setError(
         err instanceof ApiError ? err.message : 'Failed to upload attachment'
@@ -296,6 +407,7 @@ export function BoardDiscussionDrawer({
     try {
       await api.deleteAttachment(attId);
       await loadMessages();
+      pushToast({ title: 'Attachment removed', tone: 'info' });
     } catch (err) {
       setError(
         err instanceof ApiError ? err.message : 'Failed to remove attachment'
@@ -319,32 +431,42 @@ export function BoardDiscussionDrawer({
               className="group relative flex items-center gap-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-[#F8F9FA] dark:bg-[#1E242B] p-1.5 pr-2"
             >
               {isImg ? (
-                <a
-                  href={url}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="block h-10 w-10 overflow-hidden rounded border border-slate-200 dark:border-slate-700 shrink-0"
+                <button
+                  type="button"
+                  onClick={() => setLightboxAtt(att)}
+                  title={`Preview ${att.original_filename}`}
+                  className="block h-10 w-10 overflow-hidden rounded border border-slate-200 dark:border-slate-700 shrink-0 hover:ring-2 hover:ring-[#C59B27]"
                 >
                   <img
                     src={url}
                     alt={att.original_filename}
                     className="h-full w-full object-cover"
                   />
-                </a>
+                </button>
               ) : (
                 <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded bg-slate-200/70 dark:bg-[#2A323D] text-slate-600 dark:text-slate-300">
                   <FileText className="h-4 w-4" />
                 </span>
               )}
               <div className="min-w-0 max-w-[160px]">
-                <a
-                  href={url}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="block truncate text-[11px] font-medium text-slate-800 dark:text-slate-200 hover:underline"
-                >
-                  {att.original_filename}
-                </a>
+                {isImg ? (
+                  <button
+                    type="button"
+                    onClick={() => setLightboxAtt(att)}
+                    className="block w-full truncate text-left text-[11px] font-medium text-slate-800 dark:text-slate-200 hover:underline"
+                  >
+                    {att.original_filename}
+                  </button>
+                ) : (
+                  <a
+                    href={url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="block truncate text-[11px] font-medium text-slate-800 dark:text-slate-200 hover:underline"
+                  >
+                    {att.original_filename}
+                  </a>
+                )}
                 <span className="text-[10px] text-slate-400">
                   {formatBytes(att.size_bytes)}
                 </span>
@@ -353,20 +475,22 @@ export function BoardDiscussionDrawer({
                 href={url}
                 download={att.original_filename}
                 title="Download"
+                aria-label={`Download ${att.original_filename}`}
                 className="rounded p-1 text-slate-400 hover:text-[#8c6b12] dark:hover:text-[#D4AF37]"
               >
                 <Download className="h-3.5 w-3.5" />
               </a>
               {canDeleteAtt && (
-                <button
-                  type="button"
-                  disabled={busyId === att.id}
-                  onClick={() => void handleDeleteAttachment(att.id)}
-                  title="Remove attachment"
-                  className="rounded p-1 text-slate-400 hover:text-red-500 disabled:opacity-40"
-                >
-                  <Trash2 className="h-3 w-3" />
-                </button>
+                <ConfirmAction
+                  compact
+                  busy={busyId === att.id}
+                  confirmLabel="Remove"
+                  onConfirm={() => handleDeleteAttachment(att.id)}
+                  triggerTitle="Remove attachment"
+                  triggerAriaLabel={`Remove attachment ${att.original_filename}`}
+                  triggerClassName="rounded p-1 text-slate-400 hover:text-red-500 disabled:opacity-40"
+                  triggerLabel={<Trash2 className="h-3 w-3" />}
+                />
               )}
             </div>
           );
@@ -376,19 +500,28 @@ export function BoardDiscussionDrawer({
   }
 
   return (
-    <div className="fixed inset-0 z-40 flex justify-end bg-black/45">
-      <div className="fixed inset-0" onClick={onClose} />
-      <aside className="relative z-10 flex h-full w-full max-w-xl flex-col border-l border-slate-200 dark:border-slate-700 bg-[#F8F9FA] dark:bg-[#1E242B] shadow-2xl">
+    <>
+      <ModalShell
+        open={open}
+        onRequestClose={onClose}
+        variant="drawer"
+        labelledBy="board-discussion-title"
+        panelClassName="flex h-full w-full max-w-xl flex-col border-l border-slate-200 dark:border-slate-700 bg-[#F8F9FA] dark:bg-[#1E242B] shadow-2xl outline-none"
+      >
         {/* Header */}
         <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-700/80 bg-white dark:bg-[#2A323D] px-5 py-4">
           <div className="flex items-center gap-2.5 min-w-0">
             <MessageSquareText className="h-4 w-4 shrink-0 text-[#C59B27] dark:text-[#D4AF37]" />
             <div className="min-w-0">
-              <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
+              <h2
+                id="board-discussion-title"
+                className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate"
+              >
                 Board Discussion &amp; Notes
               </h2>
               <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                {board.name} · Async notes, replies &amp; one-click card promotion
+                {board.name} · Async notes, replies &amp; one-click card
+                promotion
               </p>
             </div>
           </div>
@@ -402,24 +535,30 @@ export function BoardDiscussionDrawer({
               <Plus className="h-3.5 w-3.5" />
               New Note
             </button>
-            <button
-              type="button"
-              onClick={onClose}
-              className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-[#1E242B] dark:hover:text-slate-200"
-            >
-              <X className="h-4 w-4" />
-            </button>
+            <ModalCloseButton onClick={onClose} />
           </div>
         </div>
 
+        {/* Pinned error banner */}
+        {error && (
+          <div
+            role="alert"
+            className="mx-4 mt-3 flex items-center justify-between gap-2 rounded-lg border border-red-300 dark:border-red-800 bg-red-50 dark:bg-red-950/40 px-3 py-2 text-xs text-red-700 dark:text-red-300"
+          >
+            <span>{error}</span>
+            <button
+              type="button"
+              onClick={() => setError(null)}
+              aria-label="Dismiss error"
+              className="shrink-0 rounded p-0.5 text-red-500 hover:bg-red-100 dark:hover:bg-red-900/50"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        )}
+
         {/* Body */}
         <div className="flex-1 overflow-y-auto p-4 space-y-4">
-          {error && (
-            <div className="rounded-lg border border-red-300 dark:border-red-800 bg-red-50 dark:bg-red-950/40 px-3 py-2 text-xs text-red-700 dark:text-red-300">
-              {error}
-            </div>
-          )}
-
           {/* New Top-Level Note Composer */}
           {showComposer && (
             <form
@@ -445,6 +584,7 @@ export function BoardDiscussionDrawer({
                 value={newTitle}
                 onChange={(e) => setNewTitle(e.target.value)}
                 placeholder="Note title (optional)"
+                aria-label="Note title"
                 className="w-full rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-[#1E242B] px-3 py-1.5 text-xs font-medium text-slate-900 dark:text-slate-100 focus:border-[#C59B27] focus:outline-none"
               />
 
@@ -457,7 +597,8 @@ export function BoardDiscussionDrawer({
                 teams={teams}
                 rows={3}
                 disabled={posting}
-                placeholder="Write a note, checklist, or announcement (Markdown & @mentions supported)…"
+                ariaLabel="Board note body"
+                placeholder="Write a note, checklist, or announcement (Markdown & @mentions supported · Ctrl/⌘+Enter to post)…"
               />
 
               {pendingFiles.length > 0 && (
@@ -471,6 +612,7 @@ export function BoardDiscussionDrawer({
                       <span className="max-w-[140px] truncate">{f.name}</span>
                       <button
                         type="button"
+                        aria-label={`Remove ${f.name}`}
                         onClick={() =>
                           setPendingFiles((prev) =>
                             prev.filter((_, i) => i !== idx)
@@ -543,12 +685,13 @@ export function BoardDiscussionDrawer({
               Loading discussion notes…
             </p>
           ) : threads.length === 0 ? (
-            <div className="rounded-xl border border-dashed border-slate-300 dark:border-slate-700 p-8 text-center">
-              <p className="text-sm font-medium text-slate-700 dark:text-slate-200 mb-1">
-                No board notes yet
+            <div className="rounded-xl border border-dashed border-slate-300 dark:border-slate-700 p-8 text-center space-y-2">
+              <p className="text-sm font-medium text-slate-700 dark:text-slate-200">
+                No discussion notes yet
               </p>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                Share release checklists, design notes, or decisions here — and turn any note into an actionable card in one click.
+                Share release checklists, design notes, or decisions here — and
+                turn any note into an actionable card in one click.
               </p>
             </div>
           ) : (
@@ -559,8 +702,8 @@ export function BoardDiscussionDrawer({
               const promotedItem = thread.promoted_item_id
                 ? itemsById.get(thread.promoted_item_id) ?? null
                 : null;
-
               const isFocusedThread = focusMessageId === thread.id;
+
               return (
                 <article
                   key={thread.id}
@@ -596,7 +739,7 @@ export function BoardDiscussionDrawer({
                         )}
                       </div>
                       {thread.title && !thread.is_deleted && !isEditing && (
-                        <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                        <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100 break-words">
                           {thread.title}
                         </h3>
                       )}
@@ -610,6 +753,9 @@ export function BoardDiscussionDrawer({
                             disabled={busyId === thread.id}
                             onClick={() => void handleTogglePin(thread)}
                             title={thread.is_pinned ? 'Unpin note' : 'Pin note'}
+                            aria-label={
+                              thread.is_pinned ? 'Unpin note' : 'Pin note'
+                            }
                             className="rounded p-1 text-slate-400 hover:bg-slate-100 dark:hover:bg-[#1E242B] hover:text-[#8c6b12] dark:hover:text-[#D4AF37]"
                           >
                             {thread.is_pinned ? (
@@ -624,21 +770,23 @@ export function BoardDiscussionDrawer({
                             type="button"
                             onClick={() => startEdit(thread)}
                             title="Edit note"
+                            aria-label="Edit note"
                             className="rounded p-1 text-slate-400 hover:bg-slate-100 dark:hover:bg-[#1E242B] hover:text-slate-700 dark:hover:text-slate-200"
                           >
                             <Pencil className="h-3.5 w-3.5" />
                           </button>
                         )}
                         {canDelete && (
-                          <button
-                            type="button"
-                            disabled={busyId === thread.id}
-                            onClick={() => void handleDeleteMessage(thread.id)}
-                            title="Delete note"
-                            className="rounded p-1 text-slate-400 hover:bg-red-50 dark:hover:bg-red-950/30 hover:text-red-500"
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                          </button>
+                          <ConfirmAction
+                            compact
+                            busy={busyId === thread.id}
+                            confirmLabel="Delete"
+                            onConfirm={() => handleDeleteMessage(thread.id)}
+                            triggerTitle="Delete note"
+                            triggerAriaLabel="Delete note"
+                            triggerClassName="rounded p-1 text-slate-400 hover:bg-red-50 dark:hover:bg-red-950/30 hover:text-red-500 disabled:opacity-40"
+                            triggerLabel={<Trash2 className="h-3.5 w-3.5" />}
+                          />
                         )}
                       </div>
                     )}
@@ -662,6 +810,7 @@ export function BoardDiscussionDrawer({
                       <MentionTextarea
                         value={editBody}
                         onChange={setEditBody}
+                        onSubmit={() => void handleSaveEdit(thread)}
                         board={board}
                         members={members}
                         teams={teams}
@@ -707,6 +856,7 @@ export function BoardDiscussionDrawer({
                             replyingToId === thread.id ? null : thread.id
                           );
                           setReplyBody('');
+                          setReplyFiles([]);
                         }}
                         className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#1E242B]"
                       >
@@ -723,25 +873,47 @@ export function BoardDiscussionDrawer({
                           accept={ACCEPTED_FILE_TYPES}
                           className="hidden"
                           onChange={(e) => {
-                            void handleUploadToMessage(thread.id, e.target.files);
+                            void handleUploadToMessage(
+                              thread.id,
+                              e.target.files
+                            );
                             e.target.value = '';
                           }}
                         />
                       </label>
 
                       {thread.promoted_item_id ? (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            if (promotedItem) {
-                              onOpenItem(promotedItem);
+                        promotedItem || onOpenItemById ? (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (promotedItem) {
+                                onOpenItem(promotedItem);
+                              } else if (
+                                onOpenItemById &&
+                                thread.promoted_item_id
+                              ) {
+                                void onOpenItemById(thread.promoted_item_id);
+                              }
+                            }}
+                            title={
+                              promotedItem
+                                ? `Open card: ${promotedItem.title}`
+                                : 'Open promoted card (checking archive if needed)'
                             }
-                          }}
-                          className="ml-auto inline-flex items-center gap-1 rounded-md bg-emerald-500/15 px-2 py-1 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/25"
-                        >
-                          Promoted to Card
-                          <ArrowUpRight className="h-3 w-3" />
-                        </button>
+                            className="ml-auto inline-flex items-center gap-1 rounded-md bg-emerald-500/15 px-2 py-1 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/25"
+                          >
+                            Promoted to Card
+                            <ArrowUpRight className="h-3 w-3" />
+                          </button>
+                        ) : (
+                          <span
+                            title="The promoted card was archived or deleted"
+                            className="ml-auto inline-flex items-center gap-1 rounded-md bg-slate-200/70 dark:bg-[#1E242B] px-2 py-1 text-[11px] font-medium text-slate-500 dark:text-slate-400"
+                          >
+                            Promoted (archived/deleted)
+                          </span>
+                        )
                       ) : (
                         <button
                           type="button"
@@ -750,7 +922,9 @@ export function BoardDiscussionDrawer({
                           className="ml-auto inline-flex items-center gap-1 rounded-md bg-[#C59B27]/15 hover:bg-[#C59B27]/25 dark:bg-[#D4AF37]/20 dark:hover:bg-[#D4AF37]/30 px-2.5 py-1 text-[11px] font-semibold text-[#8c6b12] dark:text-[#D4AF37] disabled:opacity-50"
                         >
                           <Sparkles className="h-3 w-3" />
-                          Turn into Card
+                          {busyId === thread.id
+                            ? 'Promoting…'
+                            : 'Turn into Card'}
                         </button>
                       )}
                     </div>
@@ -791,28 +965,51 @@ export function BoardDiscussionDrawer({
                               </div>
                               {!rep.is_deleted && !repEditing && (
                                 <div className="flex items-center gap-1 shrink-0">
+                                  <label
+                                    title="Attach file to reply"
+                                    className="cursor-pointer rounded p-0.5 text-slate-400 hover:text-[#8c6b12] dark:hover:text-[#D4AF37]"
+                                  >
+                                    <Paperclip className="h-3 w-3" />
+                                    <input
+                                      type="file"
+                                      multiple
+                                      accept={ACCEPTED_FILE_TYPES}
+                                      className="hidden"
+                                      onChange={(e) => {
+                                        void handleUploadToMessage(
+                                          rep.id,
+                                          e.target.files
+                                        );
+                                        e.target.value = '';
+                                      }}
+                                    />
+                                  </label>
                                   {repIsAuthor && (
                                     <button
                                       type="button"
                                       onClick={() => startEdit(rep)}
                                       title="Edit reply"
+                                      aria-label="Edit reply"
                                       className="rounded p-0.5 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
                                     >
                                       <Pencil className="h-3 w-3" />
                                     </button>
                                   )}
                                   {repCanDelete && (
-                                    <button
-                                      type="button"
-                                      disabled={busyId === rep.id}
-                                      onClick={() =>
-                                        void handleDeleteMessage(rep.id)
+                                    <ConfirmAction
+                                      compact
+                                      busy={busyId === rep.id}
+                                      confirmLabel="Delete"
+                                      onConfirm={() =>
+                                        handleDeleteMessage(rep.id)
                                       }
-                                      title="Delete reply"
-                                      className="rounded p-0.5 text-slate-400 hover:text-red-500"
-                                    >
-                                      <Trash2 className="h-3 w-3" />
-                                    </button>
+                                      triggerTitle="Delete reply"
+                                      triggerAriaLabel="Delete reply"
+                                      triggerClassName="rounded p-0.5 text-slate-400 hover:text-red-500 disabled:opacity-40"
+                                      triggerLabel={
+                                        <Trash2 className="h-3 w-3" />
+                                      }
+                                    />
                                   )}
                                 </div>
                               )}
@@ -827,6 +1024,7 @@ export function BoardDiscussionDrawer({
                                 <MentionTextarea
                                   value={editBody}
                                   onChange={setEditBody}
+                                  onSubmit={() => void handleSaveEdit(rep)}
                                   board={board}
                                   members={members}
                                   teams={teams}
@@ -880,28 +1078,89 @@ export function BoardDiscussionDrawer({
                         rows={2}
                         autoFocus
                         disabled={postingReply}
-                        placeholder="Write a reply… type @ to mention a teammate"
+                        ariaLabel="Reply body"
+                        placeholder="Write a reply… type @ to mention (Ctrl/⌘+Enter to post)"
                       />
-                      <div className="flex justify-end gap-2">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setReplyingToId(null);
-                            setReplyBody('');
-                          }}
-                          className="rounded-lg px-2.5 py-1 text-xs text-slate-500 hover:text-slate-800 dark:text-slate-400"
-                        >
-                          Cancel
-                        </button>
-                        <button
-                          type="button"
-                          disabled={postingReply || !replyBody.trim()}
-                          onClick={() => void handlePostReply(thread.id)}
-                          className="inline-flex items-center gap-1 rounded-lg bg-[#C59B27] dark:bg-[#D4AF37] px-3 py-1 text-xs font-semibold text-slate-950 disabled:opacity-50"
-                        >
-                          <Send className="h-3 w-3" />
-                          {postingReply ? 'Replying…' : 'Reply'}
-                        </button>
+
+                      {replyFiles.length > 0 && (
+                        <div className="flex flex-wrap gap-1.5">
+                          {replyFiles.map((f, idx) => (
+                            <span
+                              key={`${f.name}-${idx}`}
+                              className="inline-flex items-center gap-1 rounded-full border border-slate-200 dark:border-slate-700 bg-[#F8F9FA] dark:bg-[#1E242B] px-2 py-0.5 text-[10px] text-slate-700 dark:text-slate-200"
+                            >
+                              <Paperclip className="h-2.5 w-2.5 text-[#C59B27]" />
+                              <span className="max-w-[120px] truncate">
+                                {f.name}
+                              </span>
+                              <button
+                                type="button"
+                                aria-label={`Remove ${f.name}`}
+                                onClick={() =>
+                                  setReplyFiles((prev) =>
+                                    prev.filter((_, i) => i !== idx)
+                                  )
+                                }
+                                className="text-slate-400 hover:text-red-500"
+                              >
+                                <X className="h-2.5 w-2.5" />
+                              </button>
+                            </span>
+                          ))}
+                        </div>
+                      )}
+
+                      <div className="flex items-center justify-between gap-2">
+                        <div>
+                          <input
+                            ref={replyFileInputRef}
+                            type="file"
+                            multiple
+                            accept={ACCEPTED_FILE_TYPES}
+                            className="hidden"
+                            onChange={(e) => {
+                              const list = e.target.files;
+                              if (list && list.length > 0) {
+                                setReplyFiles((prev) => [
+                                  ...prev,
+                                  ...Array.from(list),
+                                ]);
+                              }
+                              e.target.value = '';
+                            }}
+                          />
+                          <button
+                            type="button"
+                            onClick={() => replyFileInputRef.current?.click()}
+                            className="inline-flex items-center gap-1 rounded-lg border border-slate-300 dark:border-slate-600 px-2 py-1 text-[11px] font-medium text-slate-700 dark:text-slate-200 hover:border-[#C59B27]"
+                          >
+                            <Paperclip className="h-3 w-3" />
+                            Attach
+                          </button>
+                        </div>
+
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setReplyingToId(null);
+                              setReplyBody('');
+                              setReplyFiles([]);
+                            }}
+                            className="rounded-lg px-2.5 py-1 text-xs text-slate-500 hover:text-slate-800 dark:text-slate-400"
+                          >
+                            Cancel
+                          </button>
+                          <button
+                            type="button"
+                            disabled={postingReply || !replyBody.trim()}
+                            onClick={() => void handlePostReply(thread.id)}
+                            className="inline-flex items-center gap-1 rounded-lg bg-[#C59B27] dark:bg-[#D4AF37] px-3 py-1 text-xs font-semibold text-slate-950 disabled:opacity-50"
+                          >
+                            <Send className="h-3 w-3" />
+                            {postingReply ? 'Replying…' : 'Reply'}
+                          </button>
+                        </div>
                       </div>
                     </div>
                   )}
@@ -910,7 +1169,49 @@ export function BoardDiscussionDrawer({
             })
           )}
         </div>
-      </aside>
-    </div>
+      </ModalShell>
+
+      {/* Inline Image Lightbox Preview */}
+      <ModalShell
+        open={Boolean(lightboxAtt)}
+        onRequestClose={() => setLightboxAtt(null)}
+        zIndexClass="z-[60]"
+        ariaLabel={lightboxAtt?.original_filename ?? 'Image preview'}
+        panelClassName="w-full max-w-4xl overflow-hidden rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#2A323D] shadow-2xl outline-none"
+      >
+        {lightboxAtt && (
+          <>
+            <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-700 px-4 py-3">
+              <div className="min-w-0">
+                <p className="truncate text-xs font-semibold text-slate-900 dark:text-slate-100">
+                  {lightboxAtt.original_filename}
+                </p>
+                <p className="text-[10px] text-slate-400">
+                  {formatBytes(lightboxAtt.size_bytes)}
+                </p>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <a
+                  href={api.attachmentDownloadUrl(lightboxAtt.id)}
+                  download={lightboxAtt.original_filename}
+                  className="inline-flex items-center gap-1 rounded-lg border border-slate-300 dark:border-slate-600 px-2.5 py-1 text-xs font-medium text-slate-700 dark:text-slate-200 hover:border-[#C59B27]"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  Download
+                </a>
+                <ModalCloseButton onClick={() => setLightboxAtt(null)} />
+              </div>
+            </div>
+            <div className="flex max-h-[80vh] items-center justify-center bg-slate-950/90 p-4">
+              <img
+                src={api.attachmentDownloadUrl(lightboxAtt.id)}
+                alt={lightboxAtt.original_filename}
+                className="max-h-[74vh] max-w-full rounded object-contain"
+              />
+            </div>
+          </>
+        )}
+      </ModalShell>
+    </>
   );
 }

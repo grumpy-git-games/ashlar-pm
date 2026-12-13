@@ -1083,6 +1083,15 @@ export default function App() {
         due_date: values.due_date,
         custom_fields: values.custom_fields,
       });
+      if (values.column_id && values.column_id !== editingItem.column_id) {
+        const targetCount = (boardState?.items ?? []).filter(
+          (i) => i.column_id === values.column_id && i.id !== editingItem.id
+        ).length;
+        await api.moveItem(editingItem.id, {
+          target_column_id: values.column_id,
+          target_position: targetCount,
+        });
+      }
       pushToast({ title: 'Card updated', tone: 'success' });
     } else {
       await api.createItem(activeBoardId, {
@@ -1481,7 +1490,26 @@ export default function App() {
         currentUserId={auth.user.id}
         teams={teams}
         orgMembers={orgMembers}
+        boards={boards}
         onClose={() => setTeamTriageOpen(false)}
+        onOpenItem={async (targetBoardId, targetItemId) => {
+          let resolvedState = boardState;
+          if (targetBoardId !== activeBoardId) {
+            resolvedState = await handleSelectBoard(targetBoardId);
+          }
+          const opened = await openItemWithArchivedFallback(
+            targetBoardId,
+            targetItemId,
+            resolvedState
+          );
+          if (!opened) {
+            pushToast({
+              title: 'Card unavailable',
+              description: 'This card may have been deleted or moved.',
+              tone: 'info',
+            });
+          }
+        }}
         onAssigned={refreshActiveBoard}
       />
 
@@ -1521,8 +1549,15 @@ export default function App() {
           <TriageDrawer
             open={triageOpen}
             boardId={activeBoardId}
+            board={boardState.board}
             items={boardState.items}
+            itemTypes={boardState.item_types ?? orgItemTypes}
             onClose={() => setTriageOpen(false)}
+            onOpenItem={(item) => {
+              setEditingItem(item);
+              setModalColumnId(item.column_id);
+              setItemModalOpen(true);
+            }}
             onMutated={refreshActiveBoard}
           />
 
@@ -1545,6 +1580,22 @@ export default function App() {
               setEditingItem(item);
               setModalColumnId(item.column_id);
               setItemModalOpen(true);
+            }}
+            onOpenItemById={async (itemId) => {
+              setDiscussionOpen(false);
+              setFocusDiscussionMessageId(null);
+              const opened = await openItemWithArchivedFallback(
+                activeBoardId,
+                itemId,
+                boardState
+              );
+              if (!opened) {
+                pushToast({
+                  title: 'Promoted card unavailable',
+                  description: 'The linked card may have been deleted.',
+                  tone: 'info',
+                });
+              }
             }}
             onMutated={refreshActiveBoard}
           />
