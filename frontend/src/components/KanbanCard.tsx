@@ -4,7 +4,6 @@ import {
   Archive,
   Calendar,
   CornerDownRight,
-  GripVertical,
   ListChecks,
   Mail,
   MessageSquare,
@@ -145,24 +144,21 @@ export function KanbanCard({
     <div
       ref={setNodeRef}
       style={style}
-      className={`group rounded-lg border border-slate-200 dark:border-slate-700/90 bg-white dark:bg-[#2A323D] p-3 shadow-sm hover:border-[#C59B27]/70 dark:hover:border-[#D4AF37]/70 transition-colors ${
-        isDragging ? 'opacity-40' : item.archived_at ? 'opacity-70' : 'opacity-100'
-      } ${isOverlay ? 'shadow-xl ring-2 ring-[#C59B27]/60' : ''}`}
+      {...(!isOverlay ? attributes : {})}
+      {...(!isOverlay ? listeners : {})}
+      onClick={() => {
+        if (isDragging || isOverlay) return;
+        onClick?.(item);
+      }}
+      aria-label={!isOverlay ? `Card: ${item.title}. Click to view or drag to move.` : undefined}
+      className={`group rounded-lg border border-slate-200 dark:border-slate-700/90 bg-white dark:bg-[#2A323D] p-3 shadow-sm hover:border-[#C59B27]/70 dark:hover:border-[#D4AF37]/70 transition-colors select-none focus:outline-none focus-visible:ring-2 focus-visible:ring-[#C59B27] ${
+        isOverlay
+          ? 'cursor-grabbing shadow-xl ring-2 ring-[#C59B27]/60'
+          : 'cursor-grab active:cursor-grabbing'
+      } ${isDragging ? 'opacity-40' : item.archived_at ? 'opacity-70' : 'opacity-100'}`}
     >
       <div className="flex items-center justify-between gap-2 mb-2">
         <div className="flex items-center gap-1 min-w-0">
-          {!isOverlay && (
-            <button
-              type="button"
-              {...attributes}
-              {...listeners}
-              aria-label={`Drag card: ${item.title}`}
-              title="Drag to reorder or move column"
-              className="touch-none -ml-1 rounded p-0.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-[#1E242B] dark:hover:text-slate-200 cursor-grab active:cursor-grabbing opacity-70 sm:opacity-40 sm:group-hover:opacity-100 focus:opacity-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#C59B27] shrink-0"
-            >
-              <GripVertical className="h-3.5 w-3.5" />
-            </button>
-          )}
           <span
             className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide truncate ${typeInfo.badgeClass}`}
           >
@@ -184,11 +180,7 @@ export function KanbanCard({
         </span>
       </div>
 
-      <button
-        type="button"
-        onClick={() => onClick?.(item)}
-        className="block w-full text-left rounded-md focus:outline-none focus-visible:ring-2 focus-visible:ring-[#C59B27]"
-      >
+      <div className="block w-full text-left">
         {item.parent_item_id && (
           <div className="flex items-center gap-1 text-[10px] text-slate-500 dark:text-slate-400 mb-1 truncate">
             <CornerDownRight className="h-2.5 w-2.5 shrink-0 text-[#C59B27] dark:text-[#D4AF37]" />
@@ -199,7 +191,25 @@ export function KanbanCard({
         )}
 
         <h3 className="text-sm font-medium text-slate-900 dark:text-slate-100 leading-snug mb-1.5 break-words line-clamp-3">
-          {item.title}
+          {!isOverlay ? (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                if (!isDragging) onClick?.(item);
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.stopPropagation();
+                }
+              }}
+              className="w-full text-left rounded focus:outline-none focus-visible:underline"
+            >
+              {item.title}
+            </button>
+          ) : (
+            item.title
+          )}
         </h3>
 
         {item.description && (
@@ -319,7 +329,7 @@ export function KanbanCard({
             )}
           </div>
         )}
-      </button>
+      </div>
     </div>
   );
 }

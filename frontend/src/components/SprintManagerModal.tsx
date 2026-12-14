@@ -126,9 +126,9 @@ export function SprintManagerModal({
       open={open}
       onRequestClose={onClose}
       labelledBy="sprint-manager-title"
-      panelClassName="w-full max-w-xl max-h-[90vh] overflow-y-auto rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#2A323D] p-5 sm:p-6 shadow-xl outline-none"
+      panelClassName="w-full max-w-xl h-[min(82vh,680px)] flex flex-col rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#2A323D] shadow-xl overflow-hidden outline-none"
     >
-      <div className="flex items-center justify-between mb-4">
+      <div className="shrink-0 flex items-center justify-between border-b border-slate-200 dark:border-slate-700 px-5 sm:px-6 py-4">
         <div className="flex items-center gap-2">
           <Calendar className="h-4 w-4 text-[#C59B27] dark:text-[#D4AF37]" />
           <h2
@@ -140,6 +140,8 @@ export function SprintManagerModal({
         </div>
         <ModalCloseButton onClick={onClose} />
       </div>
+
+      <div className="flex-1 overflow-y-auto px-5 sm:px-6 py-4">
 
       {error && (
         <div
@@ -351,6 +353,7 @@ export function SprintManagerModal({
           </button>
         </div>
       </form>
+      </div>
     </ModalShell>
   );
 }

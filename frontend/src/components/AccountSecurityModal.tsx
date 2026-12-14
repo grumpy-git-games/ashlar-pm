@@ -191,10 +191,10 @@ export function AccountSecurityModal({
       open={open}
       onRequestClose={onClose}
       labelledBy="account-security-title"
-      panelClassName="w-full max-w-2xl max-h-[90vh] flex flex-col rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#2A323D] shadow-2xl overflow-hidden outline-none"
+      panelClassName="w-full max-w-2xl h-[min(82vh,700px)] flex flex-col rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#2A323D] shadow-2xl overflow-hidden outline-none"
     >
       {/* Pinned Header */}
-      <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-700 px-5 sm:px-6 py-4">
+      <div className="shrink-0 flex items-center justify-between border-b border-slate-200 dark:border-slate-700 px-5 sm:px-6 py-4">
         <div className="flex items-center gap-2">
           <Shield className="h-4 w-4 text-[#C59B27] dark:text-[#D4AF37]" />
           <h2

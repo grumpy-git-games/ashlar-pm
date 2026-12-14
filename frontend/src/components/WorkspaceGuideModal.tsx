@@ -110,9 +110,9 @@ export function WorkspaceGuideModal({
       open={open}
       onRequestClose={onClose}
       labelledBy="workspace-guide-title"
-      panelClassName="w-full max-w-3xl max-h-[90vh] flex flex-col rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#2A323D] shadow-xl overflow-hidden outline-none"
+      panelClassName="w-full max-w-3xl h-[min(84vh,760px)] flex flex-col rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#2A323D] shadow-xl overflow-hidden outline-none"
     >
-      <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-700 px-6 py-4">
+      <div className="shrink-0 flex items-center justify-between border-b border-slate-200 dark:border-slate-700 px-6 py-4">
         <div className="flex items-center gap-2.5 min-w-0">
           <AshlarIcon className="h-5 w-5 text-slate-800 dark:text-slate-100 shrink-0" />
           <h2
