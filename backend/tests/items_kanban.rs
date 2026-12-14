@@ -248,3 +248,236 @@ async fn item_crud_and_transactional_column_reordering() {
     .await;
     assert_eq!(cross_move, StatusCode::NOT_FOUND);
 }
+
+async fn invite_with_role(
+    app: &Router,
+    owner_cookie: &str,
+    label: &str,
+    role: &str,
+) -> (String, String) {
+    let unique = Uuid::new_v4().simple().to_string();
+    let email = format!("{label}+{unique}@example.com");
+    let (st, _, inv) = send_json(
+        app,
+        Method::POST,
+        "/api/v1/org/invites",
+        Some(owner_cookie),
+        Some(json!({ "email": email, "role": role })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    let token = inv["plaintext_token"].as_str().unwrap();
+
+    let (acc_st, cookie, body) = send_json(
+        app,
+        Method::POST,
+        "/api/v1/auth/accept-invite",
+        None,
+        Some(json!({
+            "token": token,
+            "display_name": label,
+            "password": "member-secure-password"
+        })),
+    )
+    .await;
+    assert_eq!(acc_st, StatusCode::CREATED);
+    (
+        cookie.unwrap(),
+        body["user"]["id"].as_str().unwrap().to_string(),
+    )
+}
+
+#[tokio::test]
+async fn item_delete_enforces_owner_admin_or_assigned_team_leader() {
+    let app = setup_app().await;
+    let (owner_cookie, board_id) = register_tenant(&app, "del-owner").await;
+    let (admin_cookie, _) = invite_with_role(&app, &owner_cookie, "del-admin", "admin").await;
+    let (lead_a_cookie, lead_a_id) =
+        invite_with_role(&app, &owner_cookie, "del-lead-a", "member").await;
+    let (lead_b_cookie, lead_b_id) =
+        invite_with_role(&app, &owner_cookie, "del-lead-b", "member").await;
+    let (member_cookie, member_id) =
+        invite_with_role(&app, &owner_cookie, "del-member", "member").await;
+
+    // Create Team A (led by lead_a, with regular member) and Team B (led by lead_b)
+    let (st, _, team_a) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/teams",
+        Some(&owner_cookie),
+        Some(json!({
+            "name": "Gameplay",
+            "leader_user_id": lead_a_id
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    let team_a_id = team_a["id"].as_str().unwrap().to_string();
+
+    let (st, _, _) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/v1/teams/{team_a_id}/members"),
+        Some(&owner_cookie),
+        Some(json!({ "user_id": member_id })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+
+    let (st, _, team_b) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/teams",
+        Some(&owner_cookie),
+        Some(json!({
+            "name": "Audio",
+            "leader_user_id": lead_b_id
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    let _team_b_id = team_b["id"].as_str().unwrap().to_string();
+
+    // Create 3 cards: unassigned, assigned to Team A, and another assigned to Team A for admin/owner tests
+    let (st, _, card_unassigned) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/v1/boards/{board_id}/items"),
+        Some(&owner_cookie),
+        Some(json!({
+            "item_type": "task",
+            "title": "Unassigned card"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    let unassigned_id = card_unassigned["id"].as_str().unwrap().to_string();
+
+    let (st, _, card_team_a_1) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/v1/boards/{board_id}/items"),
+        Some(&owner_cookie),
+        Some(json!({
+            "item_type": "task",
+            "title": "Team A card 1",
+            "assignee_team_id": team_a_id
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    let team_a_card_1 = card_team_a_1["id"].as_str().unwrap().to_string();
+
+    let (st, _, card_team_a_2) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/v1/boards/{board_id}/items"),
+        Some(&owner_cookie),
+        Some(json!({
+            "item_type": "task",
+            "title": "Team A card 2",
+            "assignee_team_id": team_a_id
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    let team_a_card_2 = card_team_a_2["id"].as_str().unwrap().to_string();
+
+    // Regular member CANNOT delete unassigned or Team A card (even though they belong to Team A)
+    let (st, _, _) = send_json(
+        &app,
+        Method::DELETE,
+        &format!("/api/v1/items/{unassigned_id}"),
+        Some(&member_cookie),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+
+    let (st, _, _) = send_json(
+        &app,
+        Method::DELETE,
+        &format!("/api/v1/items/{team_a_card_1}"),
+        Some(&member_cookie),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+
+    // Regular member CAN still archive and unarchive cards
+    let (st, _, archived) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/v1/items/{team_a_card_1}/archive"),
+        Some(&member_cookie),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(archived["archived_at"].is_string());
+
+    let (st, _, unarchived) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/v1/items/{team_a_card_1}/restore"),
+        Some(&member_cookie),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(unarchived["archived_at"].is_null());
+
+    // Team B leader CANNOT delete Team A card or unassigned card
+    let (st, _, _) = send_json(
+        &app,
+        Method::DELETE,
+        &format!("/api/v1/items/{team_a_card_1}"),
+        Some(&lead_b_cookie),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+
+    let (st, _, _) = send_json(
+        &app,
+        Method::DELETE,
+        &format!("/api/v1/items/{unassigned_id}"),
+        Some(&lead_a_cookie),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+
+    // Team A leader CAN delete a card assigned to Team A
+    let (st, _, _) = send_json(
+        &app,
+        Method::DELETE,
+        &format!("/api/v1/items/{team_a_card_1}"),
+        Some(&lead_a_cookie),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::NO_CONTENT);
+
+    // Org Admin CAN delete any accessible card (even assigned to Team A)
+    let (st, _, _) = send_json(
+        &app,
+        Method::DELETE,
+        &format!("/api/v1/items/{team_a_card_2}"),
+        Some(&admin_cookie),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::NO_CONTENT);
+
+    // Org Owner CAN delete unassigned card
+    let (st, _, _) = send_json(
+        &app,
+        Method::DELETE,
+        &format!("/api/v1/items/{unassigned_id}"),
+        Some(&owner_cookie),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::NO_CONTENT);
+}

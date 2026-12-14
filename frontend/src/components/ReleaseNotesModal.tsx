@@ -114,9 +114,9 @@ export function ReleaseNotesModal({
       open={open}
       onRequestClose={onClose}
       labelledBy="release-notes-title"
-      panelClassName="w-full max-w-2xl max-h-[90vh] flex flex-col rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#2A323D] p-5 sm:p-6 shadow-xl outline-none"
+      panelClassName="w-full max-w-2xl h-[min(82vh,720px)] flex flex-col rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#2A323D] p-5 sm:p-6 shadow-xl overflow-hidden outline-none"
     >
-      <div className="flex items-center justify-between mb-4">
+      <div className="shrink-0 flex items-center justify-between mb-4">
         <div className="flex items-center gap-2 min-w-0">
           <FileText className="h-4 w-4 shrink-0 text-[#C59B27] dark:text-[#D4AF37]" />
           <h2

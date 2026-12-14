@@ -698,9 +698,9 @@ export function WorkspaceSettingsModal({
       open={open}
       onRequestClose={onClose}
       labelledBy="workspace-settings-title"
-      panelClassName="w-full max-w-3xl max-h-[90vh] flex flex-col rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#2A323D] shadow-xl overflow-hidden outline-none"
+      panelClassName="w-full max-w-3xl h-[min(84vh,760px)] flex flex-col rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#2A323D] shadow-xl overflow-hidden outline-none"
     >
-      <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-700 px-6 py-4">
+      <div className="shrink-0 flex items-center justify-between border-b border-slate-200 dark:border-slate-700 px-6 py-4">
         <div className="flex items-center gap-2 min-w-0">
           <Building2 className="h-4 w-4 shrink-0 text-[#C59B27] dark:text-[#D4AF37]" />
           <h2
@@ -714,7 +714,7 @@ export function WorkspaceSettingsModal({
       </div>
 
       {/* Tabs */}
-      <div className="flex items-center gap-1 overflow-x-auto border-b border-slate-200 dark:border-slate-700 px-6 pt-2 bg-[#F8F9FA] dark:bg-[#232A33]">
+      <div className="shrink-0 flex items-center gap-1 overflow-x-auto border-b border-slate-200 dark:border-slate-700 px-6 pt-2 bg-[#F8F9FA] dark:bg-[#232A33]">
         {tabs.map(({ id, label, icon: Icon }) => (
           <button
             key={id}

@@ -28,6 +28,7 @@ export interface ModalShellProps {
   panelClassName?: string;
   closeOnBackdrop?: boolean;
   closeOnEscape?: boolean;
+  inert?: boolean;
   children: ReactNode;
 }
 
@@ -42,14 +43,25 @@ export function ModalShell({
   panelClassName,
   closeOnBackdrop = true,
   closeOnEscape = true,
+  inert = false,
   children,
 }: ModalShellProps) {
   const overlayIdRef = useRef<symbol | null>(null);
+  const backdropRef = useRef<HTMLDivElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
   const previousFocusRef = useRef<HTMLElement | null>(null);
   const mouseDownOnBackdropRef = useRef(false);
   const onRequestCloseRef = useRef(onRequestClose);
+  const inertRef = useRef(inert);
+  inertRef.current = inert;
   const fallbackId = useId();
+
+  useEffect(() => {
+    const el = backdropRef.current as (HTMLDivElement & { inert?: boolean }) | null;
+    if (el) {
+      el.inert = Boolean(inert);
+    }
+  }, [open, inert]);
 
   useEffect(() => {
     onRequestCloseRef.current = onRequestClose;
@@ -81,7 +93,7 @@ export function ModalShell({
     });
 
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (!closeOnEscape || e.key !== 'Escape' || e.defaultPrevented) return;
+      if (!closeOnEscape || inertRef.current || e.key !== 'Escape' || e.defaultPrevented) return;
       if (openOverlayStack[openOverlayStack.length - 1] !== id) return;
       e.preventDefault();
       onRequestCloseRef.current();
@@ -116,6 +128,7 @@ export function ModalShell({
   function handleBackdropClick(e: MouseEvent<HTMLDivElement>) {
     if (
       closeOnBackdrop &&
+      !inert &&
       mouseDownOnBackdropRef.current &&
       e.target === e.currentTarget
     ) {
@@ -136,7 +149,9 @@ export function ModalShell({
 
   return createPortal(
     <div
-      className={backdropClassName ?? defaultBackdrop}
+      ref={backdropRef}
+      aria-hidden={inert ? true : undefined}
+      className={`${backdropClassName ?? defaultBackdrop} ${inert ? 'pointer-events-none select-none' : ''}`}
       onMouseDown={handleBackdropMouseDown}
       onClick={handleBackdropClick}
     >

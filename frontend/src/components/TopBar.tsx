@@ -13,7 +13,6 @@ import {
   Search,
   Shield,
   Sun,
-  Users,
 } from 'lucide-react';
 import type {
   AuthResponse,
@@ -22,7 +21,6 @@ import type {
   BoardVisibility,
   CreateCustomFieldInput,
   InitialColumnInput,
-  NotificationRecord,
   OrganizationItemType,
   OrganizationMembership,
   TeamWithMembers,
@@ -30,8 +28,8 @@ import type {
 import type { ThemePreference } from '../hooks/useTheme';
 import { BOARD_STARTER_PRESETS, type BoardStarterPreset } from '../utils/itemMeta';
 import { AshlarIcon } from './AshlarIcon';
+import type { InboxTab } from './InboxDrawer';
 import { ModalCloseButton, ModalShell } from './ModalShell';
-import { NotificationsPopover } from './NotificationsPopover';
 import type { WorkspaceTab } from './WorkspaceSettingsModal';
 
 export interface CreateBoardInput {
@@ -59,9 +57,9 @@ interface TopBarProps {
   myWorkOpen: boolean;
   myWorkOpenCount: number;
   myWorkOverdueCount: number;
+  inboxOpen: boolean;
   untriagedCount: number;
   teamTriageCount: number;
-  notifications: NotificationRecord[];
   unreadNotifications: number;
   onSelectBoard: (boardId: string) => void;
   onToggleMyWork: () => void;
@@ -69,15 +67,10 @@ interface TopBarProps {
   onCreateBoard: (payload: CreateBoardInput) => Promise<void>;
   onSwitchOrg: (orgId: string) => Promise<void>;
   onOpenNewItem: () => void;
-  onOpenTriage: () => void;
-  onOpenTeamTriage: () => void;
+  onOpenInbox: (tab?: InboxTab) => void;
   onOpenGuide: () => void;
   onOpenWorkspaceSettings: (tab?: WorkspaceTab) => void;
   onOpenAccountSecurity: () => void;
-  onMarkNotificationRead: (id: string) => Promise<void>;
-  onMarkAllNotificationsRead: () => Promise<void>;
-  onRefreshNotifications?: () => Promise<void>;
-  onNavigateNotification: (notification: NotificationRecord) => void;
   theme: ThemePreference;
   onChangeTheme: (pref: ThemePreference) => void;
   onLogout: () => Promise<void>;
@@ -95,9 +88,9 @@ export function TopBar({
   myWorkOpen,
   myWorkOpenCount,
   myWorkOverdueCount,
+  inboxOpen,
   untriagedCount,
   teamTriageCount,
-  notifications,
   unreadNotifications,
   onSelectBoard,
   onToggleMyWork,
@@ -105,15 +98,10 @@ export function TopBar({
   onCreateBoard,
   onSwitchOrg,
   onOpenNewItem,
-  onOpenTriage,
-  onOpenTeamTriage,
+  onOpenInbox,
   onOpenGuide,
   onOpenWorkspaceSettings,
   onOpenAccountSecurity,
-  onMarkNotificationRead,
-  onMarkAllNotificationsRead,
-  onRefreshNotifications,
-  onNavigateNotification,
   theme,
   onChangeTheme,
   onLogout,
@@ -333,10 +321,38 @@ export function TopBar({
     }
   }
 
+  const totalInboxCount =
+    unreadNotifications +
+    teamTriageCount +
+    (activeBoard ? untriagedCount : 0);
+
+  const inboxTooltip = useMemo(() => {
+    const parts: string[] = [];
+    if (unreadNotifications > 0) parts.push(`${unreadNotifications} unread`);
+    if (teamTriageCount > 0) parts.push(`${teamTriageCount} team triage`);
+    if (activeBoard && untriagedCount > 0)
+      parts.push(`${untriagedCount} feedback`);
+    return parts.length > 0
+      ? `Triage & Notifications (${parts.join(', ')})`
+      : 'Triage & Notifications';
+  }, [unreadNotifications, teamTriageCount, activeBoard, untriagedCount]);
+
+  function handleOpenDefaultInbox() {
+    if (unreadNotifications > 0) {
+      onOpenInbox('notifications');
+    } else if (teamTriageCount > 0) {
+      onOpenInbox('team_triage');
+    } else if (activeBoard && untriagedCount > 0) {
+      onOpenInbox('feedback');
+    } else {
+      onOpenInbox('notifications');
+    }
+  }
+
   return (
     <header className="sticky top-0 z-20 border-b border-slate-200 dark:border-slate-700/80 bg-white/95 dark:bg-[#2A323D]/95 backdrop-blur">
       <div className="mx-auto flex h-14 max-w-[1600px] items-center justify-between gap-2 px-4 sm:px-6">
-        <div className="flex items-center gap-2.5 min-w-0">
+        <div className="flex items-center gap-2 min-w-0">
           <div className="flex items-center gap-2 shrink-0">
             <AshlarIcon className="h-6 w-6 text-slate-800 dark:text-slate-100 shrink-0" />
             <span className="font-semibold tracking-tight text-slate-900 dark:text-slate-100">
@@ -347,7 +363,7 @@ export function TopBar({
                 aria-label="Switch organization"
                 value={auth.organization.id}
                 onChange={(e) => void onSwitchOrg(e.target.value)}
-                className="hidden md:inline-block rounded-md border border-slate-200 dark:border-slate-600 bg-[#F8F9FA] dark:bg-[#1E242B] px-2 py-0.5 text-xs font-medium text-slate-700 dark:text-slate-200 focus:border-[#C59B27] focus:outline-none"
+                className="hidden md:inline-block h-8 rounded-lg border border-slate-200 dark:border-slate-600 bg-[#F8F9FA] dark:bg-[#1E242B] px-2.5 text-xs font-medium text-slate-700 dark:text-slate-200 focus:border-[#C59B27] focus:outline-none"
               >
                 {orgs.map((o) => (
                   <option key={o.id} value={o.id}>
@@ -359,13 +375,15 @@ export function TopBar({
               <button
                 type="button"
                 onClick={() => onOpenWorkspaceSettings('members')}
-                className="hidden lg:inline text-xs text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200 truncate max-w-[150px]"
+                className="hidden lg:inline-flex h-8 items-center rounded-lg px-1.5 text-xs text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200 truncate max-w-[150px] transition-colors"
                 title="Workspace & Teams Settings"
               >
                 / {auth.organization.name}
               </button>
             )}
           </div>
+
+          <div className="hidden sm:block h-5 w-px bg-slate-200 dark:bg-slate-700 shrink-0" />
 
           <div className="flex items-center gap-1.5 min-w-0">
             {categories.length > 0 && (
@@ -389,7 +407,7 @@ export function TopBar({
                     }
                   }
                 }}
-                className="hidden sm:inline-block rounded-lg border border-slate-200 dark:border-slate-600 bg-[#F8F9FA] dark:bg-[#1E242B] px-2 py-1.5 text-xs font-medium text-slate-600 dark:text-slate-300 focus:border-[#C59B27] focus:outline-none max-w-[140px]"
+                className="hidden sm:inline-block h-8 rounded-lg border border-slate-200 dark:border-slate-600 bg-[#F8F9FA] dark:bg-[#1E242B] px-2.5 text-xs font-medium text-slate-600 dark:text-slate-300 focus:border-[#C59B27] focus:outline-none max-w-[140px]"
               >
                 <option value="">All Categories</option>
                 {categories.map((cat) => (
@@ -407,7 +425,7 @@ export function TopBar({
               aria-label="Select board"
               value={activeBoard?.id ?? ''}
               onChange={(e) => onSelectBoard(e.target.value)}
-              className="rounded-lg border border-slate-200 dark:border-slate-600 bg-[#F8F9FA] dark:bg-[#1E242B] px-2.5 py-1.5 text-xs sm:text-sm font-medium text-slate-800 dark:text-slate-100 focus:border-[#C59B27] focus:outline-none max-w-[180px] sm:max-w-[260px]"
+              className="h-8 rounded-lg border border-slate-200 dark:border-slate-600 bg-[#F8F9FA] dark:bg-[#1E242B] px-2.5 text-xs font-medium text-slate-800 dark:text-slate-100 focus:border-[#C59B27] focus:outline-none max-w-[180px] sm:max-w-[240px]"
             >
               {groupedBoards.length <= 1
                 ? visibleBoards.map((board) => (
@@ -432,25 +450,25 @@ export function TopBar({
               type="button"
               onClick={openCreateBoardModal}
               title="Create board from template"
-              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-600 px-2 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1E242B] transition-colors shrink-0"
+              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-600 bg-[#F8F9FA] dark:bg-[#1E242B] hover:border-[#C59B27]/70 px-2.5 text-xs font-medium text-slate-700 dark:text-slate-200 transition-colors shrink-0"
             >
-              <Plus className="h-3.5 w-3.5" />
+              <Plus className="h-3.5 w-3.5 shrink-0" />
               <span className="hidden xl:inline">Board</span>
             </button>
           </div>
         </div>
 
-        <div className="flex items-center gap-1.5 sm:gap-2">
+        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
           <button
             type="button"
             onClick={onOpenSearch}
             title="Global search (⌘K / Ctrl+K)"
             aria-label="Open global search"
-            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-600 bg-[#F8F9FA] dark:bg-[#1E242B] hover:border-[#C59B27]/70 px-2.5 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 transition-colors"
+            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-600 bg-[#F8F9FA] dark:bg-[#1E242B] hover:border-[#C59B27]/70 px-2.5 text-xs font-medium text-slate-700 dark:text-slate-200 transition-colors"
           >
-            <Search className="h-3.5 w-3.5 text-[#C59B27] dark:text-[#D4AF37]" />
+            <Search className="h-3.5 w-3.5 shrink-0 text-[#C59B27] dark:text-[#D4AF37]" />
             <span className="hidden lg:inline">Search</span>
-            <kbd className="hidden xl:inline-block rounded border border-slate-300 dark:border-slate-600 bg-white dark:bg-[#2A323D] px-1 py-0.5 text-[10px] font-mono text-slate-500 dark:text-slate-400">
+            <kbd className="hidden xl:inline-flex items-center rounded border border-slate-300 dark:border-slate-600 bg-white dark:bg-[#2A323D] px-1 py-0.5 text-[10px] leading-none font-mono text-slate-500 dark:text-slate-400">
               ⌘K
             </kbd>
           </button>
@@ -467,18 +485,18 @@ export function TopBar({
                   : 'My Work'
             }
             title="Cross-board My Work dashboard"
-            className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors ${
+            className={`inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition-colors ${
               myWorkOpen
                 ? 'border-[#C59B27] bg-[#C59B27]/15 dark:bg-[#D4AF37]/20 text-[#8c6b12] dark:text-[#D4AF37] font-semibold'
                 : 'border-slate-200 dark:border-slate-600 bg-[#F8F9FA] dark:bg-[#1E242B] hover:border-[#C59B27]/70 text-slate-700 dark:text-slate-200'
             }`}
           >
-            <ClipboardCheck className="h-3.5 w-3.5 text-[#C59B27] dark:text-[#D4AF37]" />
+            <ClipboardCheck className="h-3.5 w-3.5 shrink-0 text-[#C59B27] dark:text-[#D4AF37]" />
             <span className="hidden md:inline">My Work</span>
             {myWorkOverdueCount > 0 ? (
               <span
                 title={`${myWorkOverdueCount} overdue`}
-                className="rounded-full bg-rose-600 px-1.5 py-0.5 text-[10px] font-bold text-white"
+                className="inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-rose-600 px-1.5 text-[10px] leading-none font-bold text-white"
               >
                 {myWorkOverdueCount}
               </span>
@@ -486,7 +504,7 @@ export function TopBar({
               myWorkOpenCount > 0 && (
                 <span
                   title={`${myWorkOpenCount} assigned open`}
-                  className="rounded-full bg-slate-200 dark:bg-slate-700 px-1.5 py-0.5 text-[10px] font-semibold text-slate-700 dark:text-slate-200"
+                  className="inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-slate-200 dark:bg-slate-700 px-1.5 text-[10px] leading-none font-semibold text-slate-700 dark:text-slate-200"
                 >
                   {myWorkOpenCount}
                 </span>
@@ -496,55 +514,37 @@ export function TopBar({
 
           <button
             type="button"
-            onClick={onOpenTeamTriage}
-            title="Team Triage Queue"
-            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-600 bg-[#F8F9FA] dark:bg-[#1E242B] hover:border-[#C59B27]/70 px-2.5 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 transition-colors"
+            onClick={handleOpenDefaultInbox}
+            aria-pressed={inboxOpen}
+            aria-label={inboxTooltip}
+            title={inboxTooltip}
+            className={`inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition-colors ${
+              inboxOpen
+                ? 'border-[#C59B27] bg-[#C59B27]/15 dark:bg-[#D4AF37]/20 text-[#8c6b12] dark:text-[#D4AF37] font-semibold'
+                : 'border-slate-200 dark:border-slate-600 bg-[#F8F9FA] dark:bg-[#1E242B] hover:border-[#C59B27]/70 text-slate-700 dark:text-slate-200'
+            }`}
           >
-            <Users className="h-3.5 w-3.5 text-[#C59B27] dark:text-[#D4AF37]" />
-            <span className="hidden lg:inline">Team Triage</span>
-            {teamTriageCount > 0 && (
-              <span className="rounded-full bg-[#C59B27] dark:bg-[#D4AF37] px-1.5 py-0.5 text-[10px] font-bold text-slate-950">
-                {teamTriageCount}
+            <Inbox className="h-3.5 w-3.5 shrink-0 text-[#C59B27] dark:text-[#D4AF37]" />
+            <span className="hidden md:inline">Inbox</span>
+            {totalInboxCount > 0 && (
+              <span className="inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-[#C59B27] dark:bg-[#D4AF37] px-1.5 text-[10px] leading-none font-bold text-slate-950">
+                {totalInboxCount > 99 ? '99+' : totalInboxCount}
               </span>
             )}
           </button>
-
-          {activeBoard && (
-            <button
-              type="button"
-              onClick={onOpenTriage}
-              title="Feedback Triage Queue"
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-600 bg-[#F8F9FA] dark:bg-[#1E242B] hover:border-[#C59B27]/70 px-2.5 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 transition-colors"
-            >
-              <Inbox className="h-3.5 w-3.5 text-[#C59B27] dark:text-[#D4AF37]" />
-              <span className="hidden lg:inline">Feedback</span>
-              {untriagedCount > 0 && (
-                <span className="rounded-full bg-[#C59B27] dark:bg-[#D4AF37] px-1.5 py-0.5 text-[10px] font-bold text-slate-950">
-                  {untriagedCount}
-                </span>
-              )}
-            </button>
-          )}
 
           <button
             type="button"
             onClick={onOpenGuide}
             title="Workspace Overview & Guide"
-            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-600 bg-[#F8F9FA] dark:bg-[#1E242B] hover:border-[#C59B27]/70 px-2 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 transition-colors"
+            aria-label="Workspace Overview & Guide"
+            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-600 bg-[#F8F9FA] dark:bg-[#1E242B] hover:border-[#C59B27]/70 px-2.5 text-xs font-medium text-slate-700 dark:text-slate-200 transition-colors"
           >
-            <BookOpen className="h-3.5 w-3.5 text-[#C59B27] dark:text-[#D4AF37]" />
+            <BookOpen className="h-3.5 w-3.5 shrink-0 text-[#C59B27] dark:text-[#D4AF37]" />
             <span className="hidden xl:inline">Guide</span>
           </button>
 
-          <NotificationsPopover
-            notifications={notifications}
-            unreadCount={unreadNotifications}
-            onMarkRead={onMarkNotificationRead}
-            onMarkAllRead={onMarkAllNotificationsRead}
-            onRefresh={onRefreshNotifications}
-            onNavigateNotification={onNavigateNotification}
-            onOpenPreferences={() => onOpenWorkspaceSettings('notifications')}
-          />
+          <div className="hidden sm:block h-5 w-px bg-slate-200 dark:bg-slate-700 shrink-0" />
 
           <button
             type="button"
@@ -555,11 +555,11 @@ export function TopBar({
                 ? 'Create a new card (N)'
                 : 'Create or select a board first'
             }
-            className="inline-flex items-center gap-1.5 rounded-lg bg-[#C59B27] hover:bg-[#b58d20] dark:bg-[#D4AF37] dark:hover:bg-[#c5a028] px-2.5 sm:px-3 py-1.5 text-xs font-semibold text-slate-950 transition-colors disabled:opacity-45 disabled:cursor-not-allowed"
+            className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-[#C59B27] hover:bg-[#b58d20] dark:bg-[#D4AF37] dark:hover:bg-[#c5a028] px-3 text-xs font-semibold text-slate-950 transition-colors disabled:opacity-45 disabled:cursor-not-allowed"
           >
-            <Plus className="h-3.5 w-3.5" />
+            <Plus className="h-3.5 w-3.5 shrink-0" />
             <span className="hidden sm:inline">New Card</span>
-            <kbd className="hidden md:inline-block rounded bg-black/15 px-1.5 py-0.5 text-[10px] font-mono">
+            <kbd className="hidden md:inline-flex items-center rounded bg-black/15 px-1.5 py-0.5 text-[10px] leading-none font-mono">
               N
             </kbd>
           </button>
@@ -571,15 +571,15 @@ export function TopBar({
               aria-expanded={userMenuOpen}
               aria-haspopup="menu"
               aria-label="User menu"
-              className="inline-flex items-center gap-2 rounded-lg border border-slate-200 dark:border-slate-600 px-2 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1E242B] transition-colors"
+              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-600 bg-[#F8F9FA] dark:bg-[#1E242B] hover:border-[#C59B27]/70 px-2.5 text-xs font-medium text-slate-700 dark:text-slate-200 transition-colors"
             >
-              <span className="flex h-5 w-5 items-center justify-center rounded-full bg-[#C59B27]/20 text-[11px] font-semibold text-[#9a7615] dark:text-[#D4AF37]">
+              <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-[#C59B27]/20 text-[11px] font-semibold text-[#9a7615] dark:text-[#D4AF37]">
                 {auth.user.display_name.slice(0, 1).toUpperCase()}
               </span>
               <span className="hidden md:inline max-w-[110px] truncate">
                 {auth.user.display_name}
               </span>
-              <ChevronDown className="h-3.5 w-3.5 text-slate-400" />
+              <ChevronDown className="h-3.5 w-3.5 shrink-0 text-slate-400" />
             </button>
 
             {userMenuOpen && (
@@ -677,9 +677,9 @@ export function TopBar({
         open={boardModalOpen}
         onRequestClose={() => setBoardModalOpen(false)}
         labelledBy="create-board-modal-title"
-        panelClassName="w-full max-w-xl max-h-[90vh] overflow-y-auto rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#2A323D] p-6 shadow-xl space-y-4 outline-none"
+        panelClassName="w-full max-w-xl h-[min(84vh,740px)] flex flex-col rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#2A323D] shadow-xl overflow-hidden outline-none"
       >
-        <div className="flex items-center justify-between">
+        <div className="shrink-0 flex items-center justify-between border-b border-slate-200 dark:border-slate-700 px-6 py-4">
           <h2
             id="create-board-modal-title"
             className="text-base font-semibold text-slate-900 dark:text-slate-100"
@@ -688,6 +688,8 @@ export function TopBar({
           </h2>
           <ModalCloseButton onClick={() => setBoardModalOpen(false)} />
         </div>
+
+        <div className="flex-1 overflow-y-auto px-6 py-4 space-y-4">
 
         {createError && (
           <div
@@ -885,6 +887,7 @@ export function TopBar({
                 </button>
               </div>
             </form>
+        </div>
       </ModalShell>
     </header>
   );

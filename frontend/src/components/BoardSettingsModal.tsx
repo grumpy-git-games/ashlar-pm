@@ -647,10 +647,10 @@ export function BoardSettingsModal({
       open={open}
       onRequestClose={onClose}
       labelledBy="board-settings-title"
-      panelClassName="w-full max-w-2xl max-h-[90vh] flex flex-col rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#2A323D] shadow-xl overflow-hidden outline-none"
+      panelClassName="w-full max-w-2xl h-[min(84vh,760px)] flex flex-col rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#2A323D] shadow-xl overflow-hidden outline-none"
     >
       {/* Pinned Header */}
-      <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-700 px-5 sm:px-6 py-4">
+      <div className="shrink-0 flex items-center justify-between border-b border-slate-200 dark:border-slate-700 px-5 sm:px-6 py-4">
         <div className="flex items-center gap-2 min-w-0">
           <Settings className="h-4 w-4 shrink-0 text-[#C59B27] dark:text-[#D4AF37]" />
           <h2
@@ -665,7 +665,7 @@ export function BoardSettingsModal({
 
       {/* Pinned Tabs */}
       {canManageBoard && (
-        <div className="border-b border-slate-200 dark:border-slate-700 bg-[#F8F9FA] dark:bg-[#232A33] px-5 sm:px-6 py-2">
+        <div className="shrink-0 border-b border-slate-200 dark:border-slate-700 bg-[#F8F9FA] dark:bg-[#232A33] px-5 sm:px-6 py-2">
           <div className="flex items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#1E242B] p-1">
             <button
               type="button"

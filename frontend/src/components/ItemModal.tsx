@@ -44,7 +44,11 @@ import type {
   SubtasksResponse,
   TeamWithMembers,
 } from '../types';
-import { canUserManageBoard, resolveItemTypeMeta } from '../utils/itemMeta';
+import {
+  canUserDeleteItem,
+  canUserManageBoard,
+  resolveItemTypeMeta,
+} from '../utils/itemMeta';
 import {
   formatBytes,
   isImageContentType,
@@ -2175,20 +2179,27 @@ export function ItemModal({
               </button>
             )}
 
-            {editingItem && onDeleteItem && (
-              <ConfirmAction
-                busy={actionBusy}
-                confirmLabel="Confirm Delete"
-                onConfirm={handleDeleteClick}
-                triggerClassName="inline-flex items-center gap-1.5 rounded-lg border border-red-300 dark:border-red-800/80 px-3 py-1.5 text-xs font-medium text-red-700 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 disabled:opacity-50"
-                triggerLabel={
-                  <>
-                    <Trash2 className="h-3.5 w-3.5" />
-                    Delete
-                  </>
-                }
-              />
-            )}
+            {editingItem &&
+              onDeleteItem &&
+              canUserDeleteItem(
+                editingItem,
+                teams,
+                currentUserId,
+                currentUserRole
+              ) && (
+                <ConfirmAction
+                  busy={actionBusy}
+                  confirmLabel="Confirm Delete"
+                  onConfirm={handleDeleteClick}
+                  triggerClassName="inline-flex items-center gap-1.5 rounded-lg border border-red-300 dark:border-red-800/80 px-3 py-1.5 text-xs font-medium text-red-700 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 disabled:opacity-50"
+                  triggerLabel={
+                    <>
+                      <Trash2 className="h-3.5 w-3.5" />
+                      Delete
+                    </>
+                  }
+                />
+              )}
           </div>
 
           <div className="flex items-center gap-2">

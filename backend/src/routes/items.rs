@@ -1297,9 +1297,9 @@ pub async fn delete_item(
 ) -> AppResult<StatusCode> {
     let mut tx = state.db.begin().await?;
 
-    let existing: Option<(Uuid, Uuid, Option<Uuid>)> = sqlx::query_as(
+    let existing: Option<(Uuid, Uuid, Option<Uuid>, Option<Uuid>)> = sqlx::query_as(
         r#"
-        SELECT board_id, column_id, sprint_id
+        SELECT board_id, column_id, sprint_id, assignee_team_id
         FROM items
         WHERE id = $1 AND organization_id = $2
         FOR UPDATE
@@ -1310,12 +1310,45 @@ pub async fn delete_item(
     .fetch_optional(&mut *tx)
     .await?;
 
-    let (board_id, column_id, sprint_id) =
+    let (board_id, column_id, sprint_id, assignee_team_id) =
         existing.ok_or_else(|| AppError::NotFound("item not found".to_string()))?;
 
     ensure_board_access(&mut *tx, &auth, board_id)
         .await
         .map_err(|_| AppError::NotFound("item not found".to_string()))?;
+
+    // Deterministic delete authorization:
+    // Allowed for org owner, org admin (with board access), or the designated leader
+    // of the team currently assigned to this card.
+    if !auth.is_org_admin() {
+        let is_assigned_team_leader: bool = if let Some(team_id) = assignee_team_id {
+            sqlx::query_scalar(
+                r#"
+                SELECT EXISTS(
+                    SELECT 1
+                    FROM teams
+                    WHERE id = $1
+                      AND organization_id = $2
+                      AND leader_user_id = $3
+                )
+                "#,
+            )
+            .bind(team_id)
+            .bind(auth.organization_id)
+            .bind(auth.user_id)
+            .fetch_one(&mut *tx)
+            .await?
+        } else {
+            false
+        };
+
+        if !is_assigned_team_leader {
+            return Err(AppError::Forbidden(
+                "only organization owners, admins, or the assigned team leader can delete this card"
+                    .to_string(),
+            ));
+        }
+    }
 
     // Preserve audit evidence for any non-deleted comments before the item (and its comments) are deleted.
     let active_comments: Vec<(Uuid, String)> = sqlx::query_as(
