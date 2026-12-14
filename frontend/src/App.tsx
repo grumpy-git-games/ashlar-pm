@@ -15,8 +15,10 @@ import { BoardHeader } from './components/BoardHeader';
 import { BoardSettingsModal } from './components/BoardSettingsModal';
 import { BoardTableView } from './components/BoardTableView';
 import { BoardView } from './components/BoardView';
+import { CardSummaryModal } from './components/CardSummaryModal';
 import { DemoBanner } from './components/DemoBanner';
 import { GlobalSearchModal } from './components/GlobalSearchModal';
+import { InboxDrawer, type InboxTab } from './components/InboxDrawer';
 import {
   ItemModal,
   type ItemFormValues,
@@ -30,10 +32,8 @@ import {
 import { MyWorkView } from './components/MyWorkView';
 import { ReleaseNotesModal } from './components/ReleaseNotesModal';
 import { SprintManagerModal } from './components/SprintManagerModal';
-import { TeamTriageDrawer } from './components/TeamTriageDrawer';
 import { useToast } from './components/ToastProvider';
 import { TopBar, type CreateBoardInput } from './components/TopBar';
-import { TriageDrawer } from './components/TriageDrawer';
 import {
   WorkspaceSettingsModal,
   type WorkspaceTab,
@@ -226,6 +226,8 @@ export default function App() {
   const [filters, setFilters] = useState<BoardFilters>(EMPTY_FILTERS);
   const [error, setError] = useState<string | null>(null);
 
+  const [summaryItem, setSummaryItem] = useState<Item | null>(null);
+  const [summaryFocusDiscussion, setSummaryFocusDiscussion] = useState(false);
   const [itemModalOpen, setItemModalOpen] = useState(false);
   const [modalColumnId, setModalColumnId] = useState<string | undefined>(
     undefined
@@ -237,8 +239,8 @@ export default function App() {
     ItemModalTab | undefined
   >(undefined);
   const [editingItem, setEditingItem] = useState<Item | null>(null);
-  const [triageOpen, setTriageOpen] = useState(false);
-  const [teamTriageOpen, setTeamTriageOpen] = useState(false);
+  const [inboxOpen, setInboxOpen] = useState(false);
+  const [inboxTab, setInboxTab] = useState<InboxTab>('notifications');
   const [sprintManagerOpen, setSprintManagerOpen] = useState(false);
   const [discussionOpen, setDiscussionOpen] = useState(false);
   const [focusDiscussionMessageId, setFocusDiscussionMessageId] = useState<
@@ -396,6 +398,23 @@ export default function App() {
     loadOrgContext,
   ]);
 
+  const openCardSummary = useCallback((item: Item, focusDiscussion = false) => {
+    setSummaryItem(item);
+    setSummaryFocusDiscussion(focusDiscussion);
+    setItemModalOpen(false);
+    setEditingItem(null);
+  }, []);
+
+  const openInbox = useCallback((tab: InboxTab = 'notifications') => {
+    setInboxTab(tab);
+    setInboxOpen(true);
+  }, []);
+
+  const resolvedSummaryItem = useMemo(() => {
+    if (!summaryItem) return null;
+    return boardState?.items.find((i) => i.id === summaryItem.id) ?? summaryItem;
+  }, [summaryItem, boardState?.items]);
+
   const openItemWithArchivedFallback = useCallback(
     async (
       targetBoardId: string,
@@ -419,16 +438,12 @@ export default function App() {
         }
       }
       if (found) {
-        setEditingItem(found);
-        setModalColumnId(found.column_id);
-        setModalInitialDueDate(undefined);
-        setModalInitialTab(initialTab);
-        setItemModalOpen(true);
+        openCardSummary(found, initialTab === 'discussion');
         return true;
       }
       return false;
     },
-    []
+    [openCardSummary]
   );
 
   const loadWorkspace = useCallback(
@@ -617,7 +632,9 @@ export default function App() {
       if (boardView !== 'kanban') {
         params.set('view', boardView);
       }
-      if (itemModalOpen && editingItem) {
+      if (resolvedSummaryItem) {
+        params.set('item', resolvedSummaryItem.id);
+      } else if (itemModalOpen && editingItem) {
         params.set('item', editingItem.id);
       } else if (discussionOpen) {
         params.set('discussion', focusDiscussionMessageId ?? '1');
@@ -636,6 +653,7 @@ export default function App() {
     myWorkOpen,
     activeBoardId,
     boardView,
+    resolvedSummaryItem,
     itemModalOpen,
     editingItem,
     discussionOpen,
@@ -688,9 +706,9 @@ export default function App() {
         e.altKey ||
         hasOpenOverlay() ||
         globalSearchOpen ||
+        Boolean(summaryItem) ||
         itemModalOpen ||
-        triageOpen ||
-        teamTriageOpen ||
+        inboxOpen ||
         sprintManagerOpen ||
         discussionOpen ||
         boardSettingsOpen ||
@@ -731,9 +749,9 @@ export default function App() {
     boardState,
     myWorkOpen,
     globalSearchOpen,
+    summaryItem,
     itemModalOpen,
-    triageOpen,
-    teamTriageOpen,
+    inboxOpen,
     sprintManagerOpen,
     discussionOpen,
     boardSettingsOpen,
@@ -967,12 +985,13 @@ export default function App() {
     setMyWorkOpen(false);
     setMyWorkSummary(null);
     setGlobalSearchOpen(false);
+    setSummaryItem(null);
+    setSummaryFocusDiscussion(false);
     setItemModalOpen(false);
     setModalInitialDueDate(undefined);
     setModalInitialTab(undefined);
     setEditingItem(null);
-    setTriageOpen(false);
-    setTeamTriageOpen(false);
+    setInboxOpen(false);
     setSprintManagerOpen(false);
     setDiscussionOpen(false);
     setFocusDiscussionMessageId(null);
@@ -987,6 +1006,11 @@ export default function App() {
     myWorkSummarySeqRef.current += 1;
     setGlobalSearchOpen(false);
     setMyWorkSummary(null);
+    setSummaryItem(null);
+    setSummaryFocusDiscussion(false);
+    setItemModalOpen(false);
+    setEditingItem(null);
+    setInboxOpen(false);
     setError(null);
     try {
       const switched = await api.switchOrg(orgId);
@@ -1009,15 +1033,16 @@ export default function App() {
     setError(null);
     setGlobalSearchOpen(false);
     setMyWorkSummary(null);
+    setSummaryItem(null);
+    setSummaryFocusDiscussion(false);
     setItemModalOpen(false);
     setModalInitialTab(undefined);
     setEditingItem(null);
     setBoardSettingsOpen(false);
     setWorkspaceSettingsOpen(false);
-    setTeamTriageOpen(false);
+    setInboxOpen(false);
     setDiscussionOpen(false);
     setFocusDiscussionMessageId(null);
-    setTriageOpen(false);
     try {
       const switched = await api.switchDemoUser(userId);
       setAuth(switched);
@@ -1065,6 +1090,10 @@ export default function App() {
     moveSeqRef.current += 1;
     setError(null);
     setMyWorkOpen(false);
+    setSummaryItem(null);
+    setSummaryFocusDiscussion(false);
+    setItemModalOpen(false);
+    setEditingItem(null);
     setShowBurndown(false);
     setFocusDiscussionMessageId(null);
     const keepFocus = auth?.role === 'member' && userTeamIds.size > 0;
@@ -1271,13 +1300,14 @@ export default function App() {
 
   async function handleArchiveToggle(item: Item) {
     try {
-      if (item.archived_at) {
-        await api.restoreItem(item.id);
-        pushToast({ title: 'Card restored', tone: 'success' });
-      } else {
-        await api.archiveItem(item.id);
-        pushToast({ title: 'Card archived', tone: 'info' });
-      }
+      const updated = item.archived_at
+        ? await api.restoreItem(item.id)
+        : await api.archiveItem(item.id);
+      setSummaryItem((prev) => (prev?.id === updated.id ? updated : prev));
+      pushToast({
+        title: item.archived_at ? 'Card restored' : 'Card archived',
+        tone: item.archived_at ? 'success' : 'info',
+      });
       await refreshActiveBoard();
     } catch (err) {
       setError(
@@ -1292,6 +1322,9 @@ export default function App() {
   async function handleDeleteItem(item: Item) {
     try {
       await api.deleteItem(item.id);
+      setSummaryItem((prev) => (prev?.id === item.id ? null : prev));
+      setEditingItem((prev) => (prev?.id === item.id ? null : prev));
+      setItemModalOpen(false);
       await refreshActiveBoard();
       pushToast({ title: 'Card deleted', tone: 'info' });
     } catch (err) {
@@ -1328,7 +1361,7 @@ export default function App() {
 
   async function handleNavigateNotification(notification: NotificationRecord) {
     if (notification.event_type === 'team.task_unassigned') {
-      setTeamTriageOpen(true);
+      openInbox('team_triage');
       return;
     }
     if (notification.event_type === 'team.leader_assigned') {
@@ -1374,10 +1407,14 @@ export default function App() {
     }
 
     if (notification.item_id && targetBoardId) {
+      const wantsDiscussion =
+        notification.event_type === 'item.comment_added' ||
+        notification.event_type === 'item.mentioned';
       const opened = await openItemWithArchivedFallback(
         targetBoardId,
         notification.item_id,
-        resolvedState
+        resolvedState,
+        wantsDiscussion ? 'discussion' : 'details'
       );
       if (!opened) {
         pushToast({
@@ -1511,9 +1548,9 @@ export default function App() {
         myWorkOpen={myWorkOpen}
         myWorkOpenCount={myWorkSummary?.assigned_open ?? 0}
         myWorkOverdueCount={myWorkSummary?.overdue_count ?? 0}
+        inboxOpen={inboxOpen}
         untriagedCount={boardState?.untriaged_feedback_count ?? 0}
         teamTriageCount={totalTeamTriageCount}
-        notifications={notifications}
         unreadNotifications={unreadNotifications}
         onSelectBoard={(boardId) => void handleSelectBoard(boardId)}
         onToggleMyWork={() => setMyWorkOpen((prev) => !prev)}
@@ -1522,24 +1559,20 @@ export default function App() {
         onSwitchOrg={handleSwitchOrg}
         onOpenNewItem={() => {
           setMyWorkOpen(false);
+          setSummaryItem(null);
           setEditingItem(null);
           setModalInitialDueDate(undefined);
           setModalInitialTab(undefined);
           setModalColumnId(boardState?.columns[0]?.id);
           setItemModalOpen(true);
         }}
-        onOpenTriage={() => setTriageOpen(true)}
-        onOpenTeamTriage={() => setTeamTriageOpen(true)}
+        onOpenInbox={(tab) => openInbox(tab)}
         onOpenGuide={() => setGuideOpen(true)}
         onOpenWorkspaceSettings={(tab = 'members') => {
           setWorkspaceSettingsTab(tab);
           setWorkspaceSettingsOpen(true);
         }}
         onOpenAccountSecurity={() => setAccountSecurityOpen(true)}
-        onMarkNotificationRead={handleMarkNotificationRead}
-        onMarkAllNotificationsRead={handleMarkAllNotificationsRead}
-        onRefreshNotifications={refreshNotifications}
-        onNavigateNotification={(n) => void handleNavigateNotification(n)}
         theme={theme}
         onChangeTheme={setTheme}
         onLogout={() => handleLogout()}
@@ -1619,7 +1652,7 @@ export default function App() {
           onOpenItem={(targetBoardId, targetItemId) =>
             void navigateToBoardItem(targetBoardId, targetItemId, 'details')
           }
-          onOpenTeamTriage={() => setTeamTriageOpen(true)}
+          onOpenTeamTriage={() => openInbox('team_triage')}
           onSummaryLoaded={setMyWorkSummary}
         />
       ) : boardState && filteredBoardState ? (
@@ -1666,17 +1699,13 @@ export default function App() {
               teamNameById={teamNameById}
               onMoveItem={handleMoveItem}
               onAddCard={(columnId) => {
+                setSummaryItem(null);
                 setEditingItem(null);
                 setModalInitialDueDate(undefined);
                 setModalColumnId(columnId);
                 setItemModalOpen(true);
               }}
-              onEditCard={(item) => {
-                setEditingItem(item);
-                setModalInitialDueDate(undefined);
-                setModalColumnId(item.column_id);
-                setItemModalOpen(true);
-              }}
+              onEditCard={(item) => openCardSummary(item, false)}
               onResetFilters={() => void handleResetAllFilters()}
             />
           )}
@@ -1689,17 +1718,13 @@ export default function App() {
               teamNameById={teamNameById}
               onMoveItem={handleMoveItem}
               onAddCard={(columnId) => {
+                setSummaryItem(null);
                 setEditingItem(null);
                 setModalInitialDueDate(undefined);
                 setModalColumnId(columnId);
                 setItemModalOpen(true);
               }}
-              onEditCard={(item) => {
-                setEditingItem(item);
-                setModalInitialDueDate(undefined);
-                setModalColumnId(item.column_id);
-                setItemModalOpen(true);
-              }}
+              onEditCard={(item) => openCardSummary(item, false)}
               onResetFilters={() => void handleResetAllFilters()}
             />
           )}
@@ -1709,17 +1734,13 @@ export default function App() {
               allBoardItems={boardState.items}
               memberNameById={memberNameById}
               onAddCardWithDate={(dueDateIso) => {
+                setSummaryItem(null);
                 setEditingItem(null);
                 setModalInitialDueDate(dueDateIso);
                 setModalColumnId(boardState.columns[0]?.id);
                 setItemModalOpen(true);
               }}
-              onEditCard={(item) => {
-                setEditingItem(item);
-                setModalInitialDueDate(undefined);
-                setModalColumnId(item.column_id);
-                setItemModalOpen(true);
-              }}
+              onEditCard={(item) => openCardSummary(item, false)}
               onResetFilters={() => void handleResetAllFilters()}
             />
           )}
@@ -1790,6 +1811,41 @@ export default function App() {
         </div>
       </ModalShell>
 
+      <CardSummaryModal
+        open={Boolean(resolvedSummaryItem)}
+        inert={itemModalOpen}
+        focusDiscussion={summaryFocusDiscussion}
+        item={resolvedSummaryItem}
+        board={boardState?.board ?? null}
+        columns={boardState?.columns ?? []}
+        boardItems={boardState?.items ?? []}
+        itemTypes={boardState?.item_types ?? orgItemTypes}
+        customFields={boardState?.custom_fields ?? []}
+        sprints={sprints}
+        members={orgMembers}
+        teams={teams}
+        currentUserId={auth.user.id}
+        currentUserRole={auth.role}
+        onClose={() => {
+          setSummaryItem(null);
+          setSummaryFocusDiscussion(false);
+        }}
+        onOpenEdit={(item) => {
+          setEditingItem(item);
+          setModalColumnId(item.column_id);
+          setModalInitialDueDate(undefined);
+          setModalInitialTab('details');
+          setItemModalOpen(true);
+        }}
+        onSelectItem={(item) => {
+          setSummaryItem(item);
+          setSummaryFocusDiscussion(false);
+        }}
+        onArchiveToggle={handleArchiveToggle}
+        onDeleteItem={handleDeleteItem}
+        onMutated={refreshActiveBoard}
+      />
+
       <ItemModal
         open={itemModalOpen}
         boardId={activeBoardId ?? ''}
@@ -1816,6 +1872,8 @@ export default function App() {
           setModalInitialTab(undefined);
         }}
         onSelectItem={(item) => {
+          setSummaryItem(item);
+          setSummaryFocusDiscussion(false);
           setEditingItem(item);
           setModalColumnId(item.column_id);
           setModalInitialDueDate(undefined);
@@ -1846,17 +1904,34 @@ export default function App() {
         onSelectMessage={handleSelectSearchMessage}
       />
 
-      <TeamTriageDrawer
-        open={teamTriageOpen}
+      <InboxDrawer
+        open={inboxOpen}
+        initialTab={inboxTab}
         currentUserId={auth.user.id}
+        notifications={notifications}
+        unreadNotifications={unreadNotifications}
+        onMarkNotificationRead={handleMarkNotificationRead}
+        onMarkAllNotificationsRead={handleMarkAllNotificationsRead}
+        onRefreshNotifications={refreshNotifications}
+        onNavigateNotification={(n) => void handleNavigateNotification(n)}
+        onOpenNotificationPreferences={() => {
+          setWorkspaceSettingsTab('notifications');
+          setWorkspaceSettingsOpen(true);
+        }}
         teams={teams}
         orgMembers={orgMembers}
         boards={boards}
-        onClose={() => setTeamTriageOpen(false)}
-        onOpenItem={(targetBoardId, targetItemId) =>
+        teamTriageCount={totalTeamTriageCount}
+        onOpenTeamTriageItem={(targetBoardId, targetItemId) =>
           navigateToBoardItem(targetBoardId, targetItemId, 'details')
         }
-        onAssigned={refreshActiveBoard}
+        activeBoard={boardState?.board ?? null}
+        boardItems={boardState?.items ?? []}
+        itemTypes={boardState?.item_types ?? orgItemTypes}
+        untriagedFeedbackCount={boardState?.untriaged_feedback_count ?? 0}
+        onOpenFeedbackItem={(item) => openCardSummary(item, false)}
+        onClose={() => setInboxOpen(false)}
+        onMutated={refreshActiveBoard}
       />
 
       <WorkspaceSettingsModal
@@ -1901,28 +1976,13 @@ export default function App() {
           setWorkspaceSettingsTab(tab);
           setWorkspaceSettingsOpen(true);
         }}
-        onOpenTeamTriage={() => setTeamTriageOpen(true)}
-        onOpenFeedbackTriage={() => setTriageOpen(true)}
+        onOpenTeamTriage={() => openInbox('team_triage')}
+        onOpenFeedbackTriage={() => openInbox('feedback')}
         onOpenReleaseNotes={() => setReleaseNotesOpen(true)}
       />
 
       {activeBoardId && boardState && (
         <>
-          <TriageDrawer
-            open={triageOpen}
-            boardId={activeBoardId}
-            board={boardState.board}
-            items={boardState.items}
-            itemTypes={boardState.item_types ?? orgItemTypes}
-            onClose={() => setTriageOpen(false)}
-            onOpenItem={(item) => {
-              setEditingItem(item);
-              setModalColumnId(item.column_id);
-              setItemModalOpen(true);
-            }}
-            onMutated={refreshActiveBoard}
-          />
-
           <BoardDiscussionDrawer
             open={discussionOpen}
             board={boardState.board}
@@ -1939,9 +1999,7 @@ export default function App() {
             onOpenItem={(item) => {
               setDiscussionOpen(false);
               setFocusDiscussionMessageId(null);
-              setEditingItem(item);
-              setModalColumnId(item.column_id);
-              setItemModalOpen(true);
+              openCardSummary(item, false);
             }}
             onOpenItemById={async (itemId) => {
               setDiscussionOpen(false);
