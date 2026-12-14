@@ -19,6 +19,7 @@ import type {
   BoardVisibility,
   CreateCustomFieldInput,
   InitialColumnInput,
+  Item,
   ItemTypeIconName,
   OrganizationItemType,
   OrgRole,
@@ -208,6 +209,22 @@ export function canUserManageBoard(
       (m) => m.user_id === userId && m.can_manage_roster
     );
   });
+}
+
+export function canUserDeleteItem(
+  item: Pick<Item, 'assignee_team_id'>,
+  teams: TeamWithMembers[],
+  userId: string,
+  userRole: OrgRole
+): boolean {
+  if (userRole === 'owner' || userRole === 'admin') {
+    return true;
+  }
+  if (!item.assignee_team_id) {
+    return false;
+  }
+  const assignedTeam = teams.find((t) => t.id === item.assignee_team_id);
+  return assignedTeam?.leader_user_id === userId;
 }
 
 export interface BoardStarterPreset {
