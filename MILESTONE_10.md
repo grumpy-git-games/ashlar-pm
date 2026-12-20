@@ -8,7 +8,7 @@ Ensure `main` includes the UI/UX polish merge (`d915c05`), then create branch `f
   - Extend `Item` SQL queries with `open_blocker_count` and `blocking_count` rollups (`#[sqlx(default)]`), plus colour-coding fields (`color`) on `UserSummary`, `OrgMember`, `TeamMember`, `Team`, and `Item` across existing auth/org/team/item endpoints with strict allowlist validation.
   - Add integration tests covering direct/transitive cycle rejection, cross-board/cross-tenant isolation, `open_blocker_count` recalculation when blockers move to Done or are archived, cascade cleanup on card deletion, and valid/invalid `color` handling on users/teams/items.
 
-- [ ] **Slice 2: Reusable Card Templates API (with Preset Subtasks)**
+- [x] **Slice 2: Reusable Card Templates API (with Preset Subtasks)**
   - Implement `GET/POST /api/v1/boards/:id/card-templates`, `PATCH/DELETE /api/v1/card-templates/:id`, and `POST /api/v1/card-templates/:id/instantiate`.
   - Build shared transactional `instantiate_card_template_tx` helper creating the parent card + preset subtasks, validating `item_type` and restricted-board assignee clearance, and firing standard assignment notifications/auto-watch.
   - Add integration tests covering CRUD RBAC (`ensure_board_access` vs `ensure_board_manage_access`), preset subtask creation, restricted HR board assignee safety, and cross-tenant isolation.

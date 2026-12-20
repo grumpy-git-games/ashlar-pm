@@ -3,6 +3,7 @@ pub mod auth;
 pub mod board_categories;
 pub mod board_messages;
 pub mod boards;
+pub mod card_templates;
 pub mod columns;
 pub mod comments;
 pub mod custom_fields;
