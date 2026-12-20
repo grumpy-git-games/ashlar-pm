@@ -1,7 +1,7 @@
 # SPEC_10.md â€” Ashlar (`ashlar-pm`) Milestone 10 Specification (Workflow Automation)
 
 ## 1. Goals & Philosophy
-Milestone 10 adds **lightweight, deterministic workflow automation** to Ashlar â€” **Card Dependencies / Blockers**, **Reusable Card Templates (with Preset Subtasks)**, and **Recurring Tasks** â€” while strictly adhering to `AGENTS.md`:
+Milestone 10 adds **lightweight, deterministic workflow automation** and **visual colour coding** to Ashlar â€” **Card Dependencies / Blockers**, **Reusable Card Templates (with Preset Subtasks)**, **Recurring Tasks**, and **Accent Colour Coding for Users, Departments/Teams, and Tasks/Cards** â€” while strictly adhering to `AGENTS.md`:
 - **Minimal Complexity, Zero External Brokers:** Reuses PostgreSQL 16 (`0010_milestone_10.sql`) and the existing background Tokio worker loop in `backend/src/main.rs` (`FOR UPDATE SKIP LOCKED`). No Celery, no Redis, no external cron service, and zero new Cargo or npm dependencies.
 - **Composable Primitives:** Recurring rules reference `card_templates` directly instead of duplicating card-creation schemas, keeping one single transactional instantiation path for templates and scheduled tasks.
 - **Deterministic Backend Rules & HR Confidentiality:** Every dependency edge, cycle check, template instantiation, and recurring rule strictly enforces `organization_id`, same-board boundaries, `ensure_board_access` / `ensure_board_manage_access`, and restricted-board assignee clearance.
@@ -34,6 +34,7 @@ Milestone 10 adds **lightweight, deterministic workflow automation** to Ashlar â
 - `default_column_id` UUID FK -> `columns(id)` ON DELETE SET NULL
 - `assignee_user_id` UUID FK -> `users(id)` ON DELETE SET NULL
 - `assignee_team_id` UUID FK -> `teams(id)` ON DELETE SET NULL
+- `color` TEXT CHECK (`color IS NULL OR color IN ('slate', 'sky', 'rose', 'emerald', 'amber', 'brass', 'indigo', 'violet', 'orange')`)
 - `story_points` INTEGER CHECK (`story_points IS NULL OR (story_points >= 0 AND story_points <= 1000)`)
 - `custom_fields` JSONB NOT NULL DEFAULT `'{}'::jsonb`
 - `preset_subtasks` JSONB NOT NULL DEFAULT `'[]'::jsonb` (array of up to 25 `{ title, item_type?, priority?, assignee_user_id?, assignee_team_id? }`)
@@ -60,6 +61,12 @@ Milestone 10 adds **lightweight, deterministic workflow automation** to Ashlar â
 - `updated_at` TIMESTAMPTZ NOT NULL DEFAULT now()
 - Index on `(is_enabled, next_run_date)` WHERE `is_enabled = true`
 - Index on `(organization_id, board_id)`
+
+### 2.4 Colour Coding Extensions (`users`, `teams`, `items`)
+Reuse Ashlar's existing accessible 9-color `AccentColor` palette (`'slate' | 'sky' | 'rose' | 'emerald' | 'amber' | 'brass' | 'indigo' | 'violet' | 'orange'`):
+- `ALTER TABLE users ADD COLUMN color TEXT CHECK (color IS NULL OR color IN ('slate', 'sky', 'rose', 'emerald', 'amber', 'brass', 'indigo', 'violet', 'orange'));`
+- `ALTER TABLE teams ADD COLUMN color TEXT NOT NULL DEFAULT 'slate' CHECK (color IN ('slate', 'sky', 'rose', 'emerald', 'amber', 'brass', 'indigo', 'violet', 'orange'));`
+- `ALTER TABLE items ADD COLUMN color TEXT CHECK (color IS NULL OR color IN ('slate', 'sky', 'rose', 'emerald', 'amber', 'brass', 'indigo', 'violet', 'orange'));`
 
 ---
 
@@ -100,6 +107,12 @@ Milestone 10 adds **lightweight, deterministic workflow automation** to Ashlar â
   - Instantiates the linked `card_template_id`, sets `last_run_at = now()`, `last_created_item_id = new_item.id`, and advances `next_run_date` forward until it is strictly `> CURRENT_DATE` (preventing a burst of duplicate catch-up cards after downtime!).
   - Demo safety: `reset_demo_workspace` deletes demo org `recurring_rules`, `card_templates`, and `item_dependencies` cleanly (covered by `ON DELETE CASCADE` on `boards`).
 
+### 3.4 Colour Coding Validation
+- Validate `color` against `VALID_ACCENT_COLORS` (`slate`, `sky`, `rose`, `emerald`, `amber`, `brass`, `indigo`, `violet`, `orange`) in Rust AND PostgreSQL `CHECK` constraints (`400 Bad Request` on unknown values).
+- **Users:** `PATCH /api/v1/auth/profile` accepts optional double-option `color: Option<Option<String>>` (nullable to clear back to default). Include `color` on `UserSummary`, `OrgMember`, and `TeamMember`.
+- **Teams / Departments:** `POST /api/v1/teams` and `PATCH /api/v1/teams/:id` accept optional `color: Option<String>` (defaulting to `'slate'`). Include `color` on `Team` / `TeamWithMembers`.
+- **Items / Cards & Templates:** `POST /api/v1/boards/:id/items`, `PATCH /api/v1/items/:id`, `POST /api/v1/boards/:id/card-templates`, and `PATCH /api/v1/card-templates/:id` accept optional `color` (`Option<Option<String>>` on patch). `instantiate_card_template_tx` copies `template.color` onto the newly created card.
+
 ---
 
 ## 4. REST API v1 Additions
@@ -134,5 +147,9 @@ Milestone 10 adds **lightweight, deterministic workflow automation** to Ashlar â
   - Add **"New from Template"** picker inside `BoardHeader` (visible when the board has `>= 1` template) and **"Save as Template"** button on existing cards for board managers.
 - **Board Settings â†’ Automation Tab (`BoardSettingsModal.tsx`):**
   - Clean tab for board managers (`ensure_board_manage_access`) with two sections:
-    1. **Card Templates:** Create/edit/delete reusable templates with preset subtasks list, default type/priority/column/assignee, and **"Create Card"** test action.
+    1. **Card Templates:** Create/edit/delete reusable templates with preset subtasks list, default type/priority/color/column/assignee, and **"Create Card"** test action.
     2. **Recurring Tasks:** Create/edit/delete recurring rules linked to a board template (`daily` / `weekly` / `monthly`, interval, next run date, enable/disable toggle, last run summary, and **"Run Now"** action).
+- **Visual Colour Coding (Shared `AccentColorPicker` component reusing `ACCENT_COLORS` from `itemMeta.ts`):**
+  - **Users:** Colour swatch picker in `AccountSecurityModal` (profile section); display coloured user initials pill/dot on `KanbanCard`, `BoardTableView`, `BoardCalendarView`, `CardSummaryModal`, `ItemModal`, `WorkspaceSettingsModal` members list, and `TopBar` user button.
+  - **Departments / Teams:** Colour swatch picker on Create/Edit Team in `WorkspaceSettingsModal`; display coloured team badge/dot on `KanbanCard`, `BoardTableView`, `BoardCalendarView`, `CardSummaryModal`, and `WorkspaceSettingsModal`.
+  - **Tasks / Cards:** Optional card colour swatch picker (with "None / Default" clear button) in `ItemModal` and `CardTemplate` editor; display a crisp left accent border (`border-l-4`) on `KanbanCard`, a coloured left bar/dot on `BoardCalendarView` pills, and a subtle colour indicator bar/swatch on `BoardTableView` rows. (Keep high contrast in both Light `#F8F9FA` and Dark `#1E242B` / `#2A323D` surfaces!)
