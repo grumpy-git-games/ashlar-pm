@@ -12,20 +12,25 @@ import type {
   BoardStateResponse,
   BoardVisibility,
   BurndownResponse,
+  CardTemplate,
   ChangePasswordResponse,
   Column,
   CommunicationAuditResponse,
+  CreateCardTemplateInput,
   CreateCustomFieldInput,
   CreateIntakeTokenResponse,
   CreateInviteResponse,
+  CreateRecurringRuleInput,
   DemoResetResponse,
   FeedbackEntry,
   FeedbackStatus,
   ForgotPasswordResponse,
   InitialColumnInput,
+  InstantiateCardTemplateResponse,
   IntegrationsStatus,
   Item,
   ItemComment,
+  ItemDependenciesResponse,
   ItemType,
   ItemTypeIconName,
   ItemWatchersResponse,
@@ -48,6 +53,7 @@ import type {
   PasswordResetLinkResponse,
   Priority,
   PromoteBoardMessageResponse,
+  RecurringRule,
   ReleaseNotesResponse,
   ResetPasswordResponse,
   RevokeOtherSessionsResponse,
@@ -59,6 +65,8 @@ import type {
   SubtasksResponse,
   TeamTriageItem,
   TeamWithMembers,
+  UpdateCardTemplateInput,
+  UpdateRecurringRuleInput,
   UserSummary,
 } from './types';
 
@@ -163,10 +171,17 @@ export const api = {
   logout(): Promise<void> {
     return request<void>('/api/v1/auth/logout', { method: 'POST' });
   },
-  updateProfile(displayName: string): Promise<UserSummary> {
+  updateProfile(
+    displayName: string,
+    color?: AccentColor | null
+  ): Promise<UserSummary> {
+    const body: Record<string, unknown> = { display_name: displayName };
+    if (color !== undefined) {
+      body.color = color;
+    }
     return request<UserSummary>('/api/v1/auth/profile', {
       method: 'PATCH',
-      body: JSON.stringify({ display_name: displayName }),
+      body: JSON.stringify(body),
     });
   },
   changePassword(payload: {
@@ -354,6 +369,7 @@ export const api = {
     team_type?: string;
     parent_team_id?: string | null;
     leader_user_id?: string | null;
+    color?: AccentColor;
   }): Promise<TeamWithMembers> {
     return request<TeamWithMembers>('/api/v1/teams', {
       method: 'POST',
@@ -368,6 +384,7 @@ export const api = {
       team_type?: string;
       parent_team_id?: string | null;
       leader_user_id?: string | null;
+      color?: AccentColor;
     }
   ): Promise<TeamWithMembers> {
     return request<TeamWithMembers>(`/api/v1/teams/${teamId}`, {
@@ -584,6 +601,7 @@ export const api = {
       deal_value_cents?: number | null;
       deal_contact?: string | null;
       due_date?: string | null;
+      color?: AccentColor | null;
       custom_fields?: Record<string, unknown>;
     }
   ): Promise<Item> {
@@ -609,6 +627,7 @@ export const api = {
       deal_value_cents?: number | null;
       deal_contact?: string | null;
       due_date?: string | null;
+      color?: AccentColor | null;
       custom_fields?: Record<string, unknown>;
     }
   ): Promise<Item> {
@@ -1119,5 +1138,110 @@ export const api = {
     }
     const qs = sp.toString() ? `?${sp.toString()}` : '';
     return request<MyWorkResponse>(`/api/v1/my-work${qs}`);
+  },
+
+  listItemDependencies(itemId: string): Promise<ItemDependenciesResponse> {
+    return request<ItemDependenciesResponse>(
+      `/api/v1/items/${itemId}/dependencies`
+    );
+  },
+  addItemDependency(
+    itemId: string,
+    blockerItemId: string
+  ): Promise<ItemDependenciesResponse> {
+    return request<ItemDependenciesResponse>(
+      `/api/v1/items/${itemId}/dependencies`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ blocker_item_id: blockerItemId }),
+      }
+    );
+  },
+  removeItemDependency(itemId: string, blockerItemId: string): Promise<void> {
+    return request<void>(
+      `/api/v1/items/${itemId}/dependencies/${blockerItemId}`,
+      { method: 'DELETE' }
+    );
+  },
+
+  listCardTemplates(boardId: string): Promise<CardTemplate[]> {
+    return request<CardTemplate[]>(`/api/v1/boards/${boardId}/card-templates`);
+  },
+  createCardTemplate(
+    boardId: string,
+    payload: CreateCardTemplateInput
+  ): Promise<CardTemplate> {
+    return request<CardTemplate>(`/api/v1/boards/${boardId}/card-templates`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+  updateCardTemplate(
+    templateId: string,
+    payload: UpdateCardTemplateInput
+  ): Promise<CardTemplate> {
+    return request<CardTemplate>(`/api/v1/card-templates/${templateId}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    });
+  },
+  deleteCardTemplate(templateId: string): Promise<void> {
+    return request<void>(`/api/v1/card-templates/${templateId}`, {
+      method: 'DELETE',
+    });
+  },
+  instantiateCardTemplate(
+    templateId: string,
+    payload: {
+      column_id?: string;
+      sprint_id?: string;
+      due_date?: string;
+      title_override?: string;
+    } = {}
+  ): Promise<InstantiateCardTemplateResponse> {
+    return request<InstantiateCardTemplateResponse>(
+      `/api/v1/card-templates/${templateId}/instantiate`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    );
+  },
+
+  listRecurringRules(boardId: string): Promise<RecurringRule[]> {
+    return request<RecurringRule[]>(
+      `/api/v1/boards/${boardId}/recurring-rules`
+    );
+  },
+  createRecurringRule(
+    boardId: string,
+    payload: CreateRecurringRuleInput
+  ): Promise<RecurringRule> {
+    return request<RecurringRule>(`/api/v1/boards/${boardId}/recurring-rules`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+  updateRecurringRule(
+    ruleId: string,
+    payload: UpdateRecurringRuleInput
+  ): Promise<RecurringRule> {
+    return request<RecurringRule>(`/api/v1/recurring-rules/${ruleId}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    });
+  },
+  deleteRecurringRule(ruleId: string): Promise<void> {
+    return request<void>(`/api/v1/recurring-rules/${ruleId}`, {
+      method: 'DELETE',
+    });
+  },
+  runRecurringRuleNow(
+    ruleId: string
+  ): Promise<InstantiateCardTemplateResponse> {
+    return request<InstantiateCardTemplateResponse>(
+      `/api/v1/recurring-rules/${ruleId}/run-now`,
+      { method: 'POST' }
+    );
   },
 };

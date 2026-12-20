@@ -19,7 +19,7 @@ Ensure `main` includes the UI/UX polish merge (`d915c05`), then create branch `f
   - Implement `process_due_recurring_rules` (`FOR UPDATE SKIP LOCKED`, advancing `next_run_date` strictly past `CURRENT_DATE` to avoid catch-up bursts, gracefully clearing stale/revoked assignees) and wire it into `backend/src/main.rs`'s existing Tokio worker loop (`60s` interval).
   - Add integration tests proving idempotent scheduling (running the worker twice creates only 1 card), `run-now`, disabled rules skipped, template-deletion cascade, and HR confidential board RBAC isolation.
 
-- [ ] **Slice 4: Frontend Dependencies UI, Templates Picker, Automation Tab & Visual Colour Coding**
+- [x] **Slice 4: Frontend Dependencies UI, Templates Picker, Automation Tab & Visual Colour Coding**
   - Add **`Blocked (N)`** badges on `KanbanCard.tsx`, `BoardTableView.tsx`, `BoardCalendarView.tsx`, and `CardSummaryModal.tsx` (plus blocked-card warning on Done transition in `ItemModal.tsx` & `BoardTableView.tsx`).
   - Add **Dependencies (Blocked by / Blocking)** section to `CardSummaryModal.tsx` and `ItemModal.tsx` with clickable card links, searchable same-board add selector, remove action, and cycle error display.
   - Add **"New from Template"** quick picker in `BoardHeader.tsx` and **"Save as Template"** action on existing cards for board managers.

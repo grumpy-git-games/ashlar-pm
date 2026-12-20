@@ -12,7 +12,13 @@ import {
   X,
 } from 'lucide-react';
 import { api, ApiError } from '../api';
-import type { ActiveSessionSummary, AuthResponse, UserSummary } from '../types';
+import type {
+  AccentColor,
+  ActiveSessionSummary,
+  AuthResponse,
+  UserSummary,
+} from '../types';
+import { AccentColorPicker } from './AccentColorPicker';
 import { ConfirmAction } from './ConfirmAction';
 import { ModalCloseButton, ModalShell } from './ModalShell';
 import { useToast } from './ToastProvider';
@@ -35,6 +41,9 @@ export function AccountSecurityModal({
 
   // Profile state
   const [displayName, setDisplayName] = useState(auth.user.display_name);
+  const [profileColor, setProfileColor] = useState<AccentColor | null>(
+    auth.user.color ?? null
+  );
   const [savingProfile, setSavingProfile] = useState(false);
 
   // Change password state
@@ -69,6 +78,7 @@ export function AccountSecurityModal({
   useEffect(() => {
     if (!open) return;
     setDisplayName(auth.user.display_name);
+    setProfileColor(auth.user.color ?? null);
     setError(null);
     setCurrentPassword('');
     setNewPassword('');
@@ -81,7 +91,8 @@ export function AccountSecurityModal({
 
   useEffect(() => {
     setDisplayName(auth.user.display_name);
-  }, [auth.user.display_name]);
+    setProfileColor(auth.user.color ?? null);
+  }, [auth.user.display_name, auth.user.color]);
 
   async function handleSaveProfile(e: React.FormEvent) {
     e.preventDefault();
@@ -93,7 +104,7 @@ export function AccountSecurityModal({
     setSavingProfile(true);
     setError(null);
     try {
-      const updated = await api.updateProfile(trimmed);
+      const updated = await api.updateProfile(trimmed, profileColor);
       onProfileUpdated(updated);
       pushToast({ title: 'Profile updated', tone: 'success' });
     } catch (err) {
@@ -270,17 +281,25 @@ export function AccountSecurityModal({
                 />
               </div>
             </div>
+            <AccentColorPicker
+              label="Your Accent Colour (avatars & assignment badges)"
+              value={profileColor}
+              onChange={setProfileColor}
+              allowClear
+              size="sm"
+            />
             <div className="flex justify-end">
               <button
                 type="submit"
                 disabled={
                   savingProfile ||
                   !displayName.trim() ||
-                  displayName.trim() === auth.user.display_name
+                  (displayName.trim() === auth.user.display_name &&
+                    profileColor === (auth.user.color ?? null))
                 }
                 className="rounded-lg bg-[#C59B27] hover:bg-[#b58d20] dark:bg-[#D4AF37] dark:hover:bg-[#c5a028] px-3.5 py-1.5 text-xs font-semibold text-slate-950 transition-colors disabled:opacity-50"
               >
-                {savingProfile ? 'Saving…' : 'Save Name'}
+                {savingProfile ? 'Saving…' : 'Save Profile'}
               </button>
             </div>
           </form>

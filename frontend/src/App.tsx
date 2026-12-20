@@ -47,6 +47,7 @@ import type {
   BoardStateResponse,
   BoardViewMode,
   BurndownResponse,
+  CardTemplate,
   Item,
   MyWorkSummary,
   NotificationRecord,
@@ -765,10 +766,63 @@ export default function App() {
     [orgMembers]
   );
 
+  const memberColorById = useMemo(
+    () => new Map(orgMembers.map((m) => [m.user_id, m.color ?? null])),
+    [orgMembers]
+  );
+
   const teamNameById = useMemo(
     () => new Map(teams.map((t) => [t.id, t.name])),
     [teams]
   );
+
+  const teamColorById = useMemo(
+    () => new Map(teams.map((t) => [t.id, t.color])),
+    [teams]
+  );
+
+  const [boardTemplates, setBoardTemplates] = useState<CardTemplate[]>([]);
+
+  const refreshBoardTemplates = useCallback(async (boardId: string | null) => {
+    if (!boardId) {
+      setBoardTemplates([]);
+      return;
+    }
+    try {
+      const list = await api.listCardTemplates(boardId);
+      setBoardTemplates(list);
+    } catch {
+      setBoardTemplates([]);
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshBoardTemplates(activeBoardId);
+  }, [activeBoardId, refreshBoardTemplates]);
+
+  async function handleInstantiateTemplate(template: CardTemplate) {
+    try {
+      const res = await api.instantiateCardTemplate(template.id, {
+        sprint_id: selectedSprintId || undefined,
+      });
+      pushToast({
+        title:
+          res.subtasks_created > 0
+            ? `Created "${res.item.title}" (+${res.subtasks_created} subtasks)`
+            : `Created "${res.item.title}"`,
+        tone: 'success',
+      });
+      await refreshActiveBoard();
+    } catch (err) {
+      pushToast({
+        title:
+          err instanceof ApiError
+            ? err.message
+            : 'Failed to create card from template',
+        tone: 'error',
+      });
+    }
+  }
 
   const totalTeamTriageCount = useMemo(
     () => teams.reduce((sum, t) => sum + t.unassigned_triage_count, 0),
@@ -1262,6 +1316,7 @@ export default function App() {
         deal_value_cents: values.deal_value_cents,
         deal_contact: values.deal_contact || null,
         due_date: values.due_date,
+        color: values.color,
         custom_fields: values.custom_fields,
       });
       if (values.column_id && values.column_id !== editingItem.column_id) {
@@ -1291,6 +1346,7 @@ export default function App() {
         deal_value_cents: values.deal_value_cents,
         deal_contact: values.deal_contact || undefined,
         due_date: values.due_date,
+        color: values.color,
         custom_fields: values.custom_fields,
       });
       pushToast({ title: 'Card created', tone: 'success' });
@@ -1678,6 +1734,8 @@ export default function App() {
             onOpenReleaseNotes={() => setReleaseNotesOpen(true)}
             onOpenSettings={() => setBoardSettingsOpen(true)}
             onToggleGamification={handleToggleGamification}
+            templates={boardTemplates}
+            onInstantiateTemplate={handleInstantiateTemplate}
           />
           <BoardFilterBar
             filters={filters}
@@ -1696,7 +1754,9 @@ export default function App() {
               boardState={filteredBoardState}
               allBoardItems={boardState.items}
               memberNameById={memberNameById}
+              memberColorById={memberColorById}
               teamNameById={teamNameById}
+              teamColorById={teamColorById}
               onMoveItem={handleMoveItem}
               onAddCard={(columnId) => {
                 setSummaryItem(null);
@@ -1715,7 +1775,9 @@ export default function App() {
               allBoardItems={boardState.items}
               sprints={sprints}
               memberNameById={memberNameById}
+              memberColorById={memberColorById}
               teamNameById={teamNameById}
+              teamColorById={teamColorById}
               onMoveItem={handleMoveItem}
               onAddCard={(columnId) => {
                 setSummaryItem(null);
@@ -1733,6 +1795,7 @@ export default function App() {
               boardState={filteredBoardState}
               allBoardItems={boardState.items}
               memberNameById={memberNameById}
+              memberColorById={memberColorById}
               onAddCardWithDate={(dueDateIso) => {
                 setSummaryItem(null);
                 setEditingItem(null);
@@ -1844,6 +1907,7 @@ export default function App() {
         onArchiveToggle={handleArchiveToggle}
         onDeleteItem={handleDeleteItem}
         onMutated={refreshActiveBoard}
+        onTemplatesChanged={() => void refreshBoardTemplates(activeBoardId)}
       />
 
       <ItemModal
@@ -2054,6 +2118,7 @@ export default function App() {
               await loadWorkspace(undefined);
             }}
             onClose={() => setBoardSettingsOpen(false)}
+            onTemplatesChanged={() => void refreshBoardTemplates(activeBoardId)}
           />
 
           <ReleaseNotesModal

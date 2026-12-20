@@ -5,6 +5,7 @@ import {
 } from '@dnd-kit/sortable';
 import { Plus } from 'lucide-react';
 import type {
+  AccentColor,
   BoardCustomField,
   Column,
   Item,
@@ -19,7 +20,9 @@ interface KanbanColumnProps {
   customFields: BoardCustomField[];
   itemTitleById: Map<string, string>;
   memberNameById: Map<string, string>;
+  memberColorById?: Map<string, AccentColor | null>;
   teamNameById: Map<string, string>;
+  teamColorById?: Map<string, AccentColor>;
   onAddCard: (columnId: string) => void;
   onEditCard: (item: Item) => void;
 }
@@ -31,7 +34,9 @@ export function KanbanColumn({
   customFields,
   itemTitleById,
   memberNameById,
+  memberColorById,
   teamNameById,
+  teamColorById,
   onAddCard,
   onEditCard,
 }: KanbanColumnProps) {
@@ -95,9 +100,19 @@ export function KanbanColumn({
                   ? memberNameById.get(item.assignee_user_id)
                   : undefined
               }
+              assigneeColor={
+                item.assignee_user_id
+                  ? memberColorById?.get(item.assignee_user_id)
+                  : undefined
+              }
               teamName={
                 item.assignee_team_id
                   ? teamNameById.get(item.assignee_team_id)
+                  : undefined
+              }
+              teamColor={
+                item.assignee_team_id
+                  ? teamColorById?.get(item.assignee_team_id)
                   : undefined
               }
               isDoneColumn={column.is_done_column}

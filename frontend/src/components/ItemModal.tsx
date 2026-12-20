@@ -26,6 +26,7 @@ import {
 } from 'lucide-react';
 import { api, ApiError } from '../api';
 import type {
+  AccentColor,
   AttachmentRecord,
   Board,
   BoardCustomField,
@@ -54,7 +55,9 @@ import {
   isImageContentType,
   SafeMarkdown,
 } from '../utils/safeMarkdown';
+import { AccentColorPicker } from './AccentColorPicker';
 import { ConfirmAction } from './ConfirmAction';
+import { ItemDependenciesPanel } from './ItemDependenciesPanel';
 import {
   filterBoardMentionAudience,
   MentionTextarea,
@@ -79,6 +82,7 @@ export interface ItemFormValues {
   deal_value_cents: number | null;
   deal_contact: string;
   due_date: string | null;
+  color: AccentColor | null;
   custom_fields: Record<string, unknown>;
 }
 
@@ -131,6 +135,7 @@ function serializeFormSnapshot(input: {
   dealValueDollars: string;
   dealContact: string;
   dueDate: string;
+  color: AccentColor | null;
   customValues: Record<string, unknown>;
 }): string {
   const sortedCustom: Record<string, unknown> = {};
@@ -192,6 +197,7 @@ export function ItemModal({
   const [dealValueDollars, setDealValueDollars] = useState('');
   const [dealContact, setDealContact] = useState('');
   const [dueDate, setDueDate] = useState('');
+  const [color, setColor] = useState<AccentColor | null>(null);
   const [customValues, setCustomValues] = useState<Record<string, unknown>>({});
   const [initialSnapshot, setInitialSnapshot] = useState<string>('');
 
@@ -376,6 +382,7 @@ export function ItemModal({
             : '',
         dealContact: item.deal_contact ?? '',
         dueDate: item.due_date ?? '',
+        color: item.color ?? null,
         customValues: { ...(item.custom_fields ?? {}) },
       };
       setColumnId(nextVals.columnId);
@@ -393,6 +400,7 @@ export function ItemModal({
       setDealValueDollars(nextVals.dealValueDollars);
       setDealContact(nextVals.dealContact);
       setDueDate(nextVals.dueDate);
+      setColor(nextVals.color);
       setCustomValues(nextVals.customValues);
       setInitialSnapshot(serializeFormSnapshot(nextVals));
       void loadItemExtras(item.id);
@@ -415,6 +423,7 @@ export function ItemModal({
         dealValueDollars: '',
         dealContact: '',
         dueDate: initialDueDateRef.current ?? '',
+        color: null,
         customValues: {},
       };
       setColumnId(nextVals.columnId);
@@ -432,6 +441,7 @@ export function ItemModal({
       setDealValueDollars(nextVals.dealValueDollars);
       setDealContact(nextVals.dealContact);
       setDueDate(nextVals.dueDate);
+      setColor(nextVals.color);
       setCustomValues(nextVals.customValues);
       setInitialSnapshot(serializeFormSnapshot(nextVals));
       setComments([]);
@@ -460,6 +470,7 @@ export function ItemModal({
         dealValueDollars,
         dealContact,
         dueDate,
+        color,
         customValues,
       }),
     [
@@ -478,6 +489,7 @@ export function ItemModal({
       dealValueDollars,
       dealContact,
       dueDate,
+      color,
       customValues,
     ]
   );
@@ -642,6 +654,7 @@ export function ItemModal({
         deal_value_cents: typeMeta.show_deal_fields ? parsedDealCents : null,
         deal_contact: showContact ? dealContact.trim() : '',
         due_date: typeMeta.show_due_date ? dueDate || null : null,
+        color,
         custom_fields: preparedCustomFields,
       });
       setPendingNav(null);
@@ -1200,8 +1213,45 @@ export function ItemModal({
                       </option>
                     ))}
                   </select>
+                  {editingItem &&
+                    editingItem.open_blocker_count > 0 &&
+                    columns.find((c) => c.id === columnId)?.is_done_column && (
+                      <p className="mt-1 rounded border border-amber-300 bg-amber-50 px-2 py-1 text-[11px] font-medium text-amber-800 dark:border-amber-700/70 dark:bg-amber-950/40 dark:text-amber-200">
+                        Warning: This card has {editingItem.open_blocker_count}{' '}
+                        open blocker
+                        {editingItem.open_blocker_count === 1 ? '' : 's'}. You
+                        can still mark it Done if resolved externally.
+                      </p>
+                    )}
                 </div>
               </div>
+
+              <AccentColorPicker
+                label="Card Accent Colour (optional)"
+                value={color}
+                onChange={setColor}
+                allowClear
+                size="sm"
+              />
+
+              {editingItem && (
+                <div className="rounded-lg border border-slate-200 dark:border-slate-700 bg-[#F8F9FA] dark:bg-[#1E242B] p-3">
+                  <ItemDependenciesPanel
+                    itemId={editingItem.id}
+                    boardItems={boardItems}
+                    compact
+                    onNavigateItem={(targetId) => {
+                      const found = boardItems.find((i) => i.id === targetId);
+                      if (found && onSelectItem) {
+                        onSelectItem(found);
+                      }
+                    }}
+                    onDependenciesChanged={() => {
+                      void onMutated?.();
+                    }}
+                  />
+                </div>
+              )}
 
               {typeMeta.show_due_date && (
                 <div>

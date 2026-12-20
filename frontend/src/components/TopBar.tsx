@@ -26,7 +26,12 @@ import type {
   TeamWithMembers,
 } from '../types';
 import type { ThemePreference } from '../hooks/useTheme';
-import { BOARD_STARTER_PRESETS, type BoardStarterPreset } from '../utils/itemMeta';
+import {
+  BOARD_STARTER_PRESETS,
+  getAccentAvatarClass,
+  getUserInitials,
+  type BoardStarterPreset,
+} from '../utils/itemMeta';
 import { AshlarIcon } from './AshlarIcon';
 import type { InboxTab } from './InboxDrawer';
 import { ModalCloseButton, ModalShell } from './ModalShell';
@@ -573,8 +578,14 @@ export function TopBar({
               aria-label="User menu"
               className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-600 bg-[#F8F9FA] dark:bg-[#1E242B] hover:border-[#C59B27]/70 px-2.5 text-xs font-medium text-slate-700 dark:text-slate-200 transition-colors"
             >
-              <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-[#C59B27]/20 text-[11px] font-semibold text-[#9a7615] dark:text-[#D4AF37]">
-                {auth.user.display_name.slice(0, 1).toUpperCase()}
+              <span
+                className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[10px] font-bold ${
+                  auth.user.color
+                    ? getAccentAvatarClass(auth.user.color)
+                    : 'bg-[#C59B27]/20 text-[#9a7615] dark:text-[#D4AF37]'
+                }`}
+              >
+                {getUserInitials(auth.user.display_name)}
               </span>
               <span className="hidden md:inline max-w-[110px] truncate">
                 {auth.user.display_name}

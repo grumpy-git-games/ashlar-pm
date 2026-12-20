@@ -42,6 +42,7 @@ export interface UserSummary {
   id: string;
   email: string;
   display_name: string;
+  color: AccentColor | null;
   created_at: string;
 }
 
@@ -65,6 +66,7 @@ export interface OrgMember {
   email: string;
   display_name: string;
   role: OrgRole;
+  color: AccentColor | null;
 }
 
 export interface OrganizationInvite {
@@ -190,6 +192,7 @@ export interface Item {
   deal_value_cents: number | null;
   deal_contact: string | null;
   due_date: string | null;
+  color: AccentColor | null;
   custom_fields: Record<string, unknown>;
   position: number;
   feedback_count: number;
@@ -200,6 +203,8 @@ export interface Item {
   updated_at: string;
   subtask_total: number;
   subtask_done: number;
+  open_blocker_count: number;
+  blocking_count: number;
 }
 
 export interface SubtaskItem {
@@ -309,6 +314,7 @@ export interface TeamMemberSummary {
   user_id: string;
   email: string;
   display_name: string;
+  color: AccentColor | null;
   org_role: OrgRole;
   team_role: string;
   can_manage_roster: boolean;
@@ -322,6 +328,7 @@ export interface TeamWithMembers {
   team_type: string;
   parent_team_id: string | null;
   leader_user_id: string | null;
+  color: AccentColor;
   created_at: string;
   members: TeamMemberSummary[];
   unassigned_triage_count: number;
@@ -659,4 +666,125 @@ export interface MyWorkResponse {
   watching: MyWorkItem[];
   team_triage_count: number;
   summary: MyWorkSummary;
+}
+
+export interface DependencyItem {
+  id: string;
+  board_id: string;
+  column_id: string;
+  column_name: string;
+  is_done_column: boolean;
+  item_type: ItemType;
+  title: string;
+  priority: Priority;
+  color: AccentColor | null;
+  archived_at: string | null;
+  created_at: string;
+}
+
+export interface ItemDependenciesResponse {
+  item_id: string;
+  blockers: DependencyItem[];
+  blocking: DependencyItem[];
+  open_blocker_count: number;
+}
+
+export interface PresetSubtask {
+  title: string;
+  item_type?: ItemType;
+  priority?: Priority;
+  assignee_user_id?: string | null;
+  assignee_team_id?: string | null;
+}
+
+export interface CardTemplate {
+  id: string;
+  organization_id: string;
+  board_id: string;
+  name: string;
+  item_type: ItemType;
+  title_template: string;
+  description: string | null;
+  priority: Priority;
+  default_column_id: string | null;
+  assignee_user_id: string | null;
+  assignee_team_id: string | null;
+  color: AccentColor | null;
+  story_points: number | null;
+  custom_fields: Record<string, unknown>;
+  preset_subtasks: PresetSubtask[];
+  created_by: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CreateCardTemplateInput {
+  name: string;
+  item_type: ItemType;
+  title_template: string;
+  description?: string | null;
+  priority?: Priority;
+  default_column_id?: string | null;
+  assignee_user_id?: string | null;
+  assignee_team_id?: string | null;
+  color?: AccentColor | null;
+  story_points?: number | null;
+  custom_fields?: Record<string, unknown>;
+  preset_subtasks?: PresetSubtask[];
+}
+
+export interface UpdateCardTemplateInput {
+  name?: string;
+  item_type?: ItemType;
+  title_template?: string;
+  description?: string | null;
+  priority?: Priority;
+  default_column_id?: string | null;
+  assignee_user_id?: string | null;
+  assignee_team_id?: string | null;
+  color?: AccentColor | null;
+  story_points?: number | null;
+  custom_fields?: Record<string, unknown>;
+  preset_subtasks?: PresetSubtask[];
+}
+
+export interface InstantiateCardTemplateResponse {
+  item: Item;
+  subtasks_created: number;
+}
+
+export type RecurringCadence = 'daily' | 'weekly' | 'monthly';
+
+export interface RecurringRule {
+  id: string;
+  organization_id: string;
+  board_id: string;
+  card_template_id: string;
+  name: string;
+  cadence: RecurringCadence;
+  interval_count: number;
+  next_run_date: string;
+  is_enabled: boolean;
+  last_run_at: string | null;
+  last_created_item_id: string | null;
+  created_by: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CreateRecurringRuleInput {
+  card_template_id: string;
+  name: string;
+  cadence: RecurringCadence;
+  interval_count?: number;
+  next_run_date: string;
+  is_enabled?: boolean;
+}
+
+export interface UpdateRecurringRuleInput {
+  name?: string;
+  cadence?: RecurringCadence;
+  interval_count?: number;
+  next_run_date?: string;
+  is_enabled?: boolean;
 }

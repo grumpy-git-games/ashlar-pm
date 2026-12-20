@@ -71,6 +71,30 @@ export const ACCENT_DOT_CLASSES: Record<AccentColor, string> = {
   brass: 'bg-[#C59B27] dark:bg-[#D4AF37]',
 };
 
+export const ACCENT_BORDER_LEFT_CLASSES: Record<AccentColor, string> = {
+  slate: 'border-l-slate-500',
+  rose: 'border-l-rose-500',
+  sky: 'border-l-sky-500',
+  emerald: 'border-l-emerald-500',
+  amber: 'border-l-amber-500',
+  indigo: 'border-l-indigo-500',
+  violet: 'border-l-violet-500',
+  orange: 'border-l-orange-500',
+  brass: 'border-l-[#C59B27] dark:border-l-[#D4AF37]',
+};
+
+export const ACCENT_AVATAR_CLASSES: Record<AccentColor, string> = {
+  slate: 'bg-slate-600 text-white',
+  rose: 'bg-rose-600 text-white',
+  sky: 'bg-sky-600 text-white',
+  emerald: 'bg-emerald-600 text-white',
+  amber: 'bg-amber-500 text-slate-950',
+  indigo: 'bg-indigo-600 text-white',
+  violet: 'bg-violet-600 text-white',
+  orange: 'bg-orange-600 text-white',
+  brass: 'bg-[#C59B27] text-slate-950 dark:bg-[#D4AF37] dark:text-slate-950',
+};
+
 export const ITEM_TYPE_ICON_OPTIONS: {
   value: ItemTypeIconName;
   label: string;
@@ -106,6 +130,28 @@ export function getAccentDotClass(color?: string | null): string {
     return ACCENT_DOT_CLASSES[color as AccentColor];
   }
   return ACCENT_DOT_CLASSES.slate;
+}
+
+export function getAccentBorderLeftClass(color?: string | null): string {
+  if (color && color in ACCENT_BORDER_LEFT_CLASSES) {
+    return ACCENT_BORDER_LEFT_CLASSES[color as AccentColor];
+  }
+  return '';
+}
+
+export function getAccentAvatarClass(color?: string | null): string {
+  if (color && color in ACCENT_AVATAR_CLASSES) {
+    return ACCENT_AVATAR_CLASSES[color as AccentColor];
+  }
+  return ACCENT_AVATAR_CLASSES.slate;
+}
+
+export function getUserInitials(name?: string | null): string {
+  if (!name) return '?';
+  const parts = name.trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return '?';
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase();
 }
 
 export function getItemTypeIcon(iconName?: string | null): LucideIcon {

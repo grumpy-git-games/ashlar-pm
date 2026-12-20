@@ -2,21 +2,28 @@ import { useSortable } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
 import {
   Archive,
+  Ban,
   Calendar,
   CornerDownRight,
   ListChecks,
   Mail,
   MessageSquare,
-  User,
   Users,
 } from 'lucide-react';
 import type {
+  AccentColor,
   BoardCustomField,
   Item,
   OrganizationItemType,
   Priority,
 } from '../types';
-import { resolveItemTypeMeta } from '../utils/itemMeta';
+import {
+  getAccentAvatarClass,
+  getAccentBorderLeftClass,
+  getAccentDotClass,
+  getUserInitials,
+  resolveItemTypeMeta,
+} from '../utils/itemMeta';
 
 interface KanbanCardProps {
   item: Item;
@@ -24,7 +31,9 @@ interface KanbanCardProps {
   customFields?: BoardCustomField[];
   parentTitle?: string;
   assigneeName?: string;
+  assigneeColor?: AccentColor | null;
   teamName?: string;
+  teamColor?: AccentColor | null;
   isDoneColumn?: boolean;
   onClick?: (item: Item) => void;
   isOverlay?: boolean;
@@ -76,7 +85,9 @@ export function KanbanCard({
   customFields,
   parentTitle,
   assigneeName,
+  assigneeColor,
   teamName,
+  teamColor,
   isDoneColumn,
   onClick,
   isOverlay,
@@ -140,6 +151,10 @@ export function KanbanCard({
     (typeInfo.show_story_points && item.story_points !== null) ||
     item.feedback_count > 0;
 
+  const accentBorderClass = item.color
+    ? `border-l-4 ${getAccentBorderLeftClass(item.color)}`
+    : '';
+
   return (
     <div
       ref={setNodeRef}
@@ -151,20 +166,29 @@ export function KanbanCard({
         onClick?.(item);
       }}
       aria-label={!isOverlay ? `Card: ${item.title}. Click to view or drag to move.` : undefined}
-      className={`group rounded-lg border border-slate-200 dark:border-slate-700/90 bg-white dark:bg-[#2A323D] p-3 shadow-sm hover:border-[#C59B27]/70 dark:hover:border-[#D4AF37]/70 transition-colors select-none focus:outline-none focus-visible:ring-2 focus-visible:ring-[#C59B27] ${
+      className={`group rounded-lg border border-slate-200 dark:border-slate-700/90 ${accentBorderClass} bg-white dark:bg-[#2A323D] p-3 shadow-sm hover:border-[#C59B27]/70 dark:hover:border-[#D4AF37]/70 transition-colors select-none focus:outline-none focus-visible:ring-2 focus-visible:ring-[#C59B27] ${
         isOverlay
           ? 'cursor-grabbing shadow-xl ring-2 ring-[#C59B27]/60'
           : 'cursor-grab active:cursor-grabbing'
       } ${isDragging ? 'opacity-40' : item.archived_at ? 'opacity-70' : 'opacity-100'}`}
     >
       <div className="flex items-center justify-between gap-2 mb-2">
-        <div className="flex items-center gap-1 min-w-0">
+        <div className="flex items-center gap-1 min-w-0 flex-wrap">
           <span
             className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide truncate ${typeInfo.badgeClass}`}
           >
             <TypeIcon className="h-3 w-3 shrink-0" />
             <span className="truncate">{typeInfo.label}</span>
           </span>
+          {item.open_blocker_count > 0 && (
+            <span
+              title={`${item.open_blocker_count} open blocker${item.open_blocker_count === 1 ? '' : 's'}`}
+              className="inline-flex items-center gap-0.5 rounded-full border border-rose-200 bg-rose-50 px-1.5 py-0.5 text-[10px] font-semibold text-rose-700 shrink-0 dark:border-rose-800/70 dark:bg-rose-950/60 dark:text-rose-300"
+            >
+              <Ban className="h-2.5 w-2.5" />
+              Blocked ({item.open_blocker_count})
+            </span>
+          )}
           {item.archived_at && (
             <span className="inline-flex items-center gap-0.5 rounded bg-slate-200 dark:bg-slate-700 px-1.5 py-0.5 text-[10px] font-medium text-slate-600 dark:text-slate-300 shrink-0">
               <Archive className="h-2.5 w-2.5" />
@@ -241,13 +265,20 @@ export function KanbanCard({
           <div className="mt-2 flex flex-wrap items-center gap-1.5">
             {teamName && (
               <span className="inline-flex max-w-full items-center gap-1 rounded-full border border-slate-200 dark:border-slate-700 bg-[#F8F9FA] dark:bg-[#1E242B] px-2 py-0.5 text-[10px] font-medium text-slate-700 dark:text-slate-300">
-                <Users className="h-2.5 w-2.5 shrink-0 text-[#C59B27] dark:text-[#D4AF37]" />
+                <span
+                  className={`h-2 w-2 shrink-0 rounded-full ${getAccentDotClass(teamColor)}`}
+                />
+                <Users className="h-2.5 w-2.5 shrink-0 text-slate-400" />
                 <span className="truncate">{teamName}</span>
               </span>
             )}
             {assigneeName ? (
-              <span className="inline-flex max-w-full items-center gap-1 rounded-full border border-slate-200 dark:border-slate-700 bg-[#F8F9FA] dark:bg-[#1E242B] px-2 py-0.5 text-[10px] font-medium text-slate-700 dark:text-slate-200">
-                <User className="h-2.5 w-2.5 shrink-0 text-slate-400" />
+              <span className="inline-flex max-w-full items-center gap-1 rounded-full border border-slate-200 dark:border-slate-700 bg-[#F8F9FA] dark:bg-[#1E242B] pl-0.5 pr-2 py-0.5 text-[10px] font-medium text-slate-700 dark:text-slate-200">
+                <span
+                  className={`inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full text-[8px] font-bold ${getAccentAvatarClass(assigneeColor)}`}
+                >
+                  {getUserInitials(assigneeName)}
+                </span>
                 <span className="truncate">{assigneeName}</span>
               </span>
             ) : (
