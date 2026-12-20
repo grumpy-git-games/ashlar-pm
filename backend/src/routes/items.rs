@@ -15,7 +15,10 @@ use crate::{
     auth::{ensure_board_access, AuthUser},
     communication::{record_communication_revision_tx, RevisionInsert},
     error::{AppError, AppResult},
-    models::{deserialize_double_option, BoardCustomField, FeedbackEntry, Item},
+    models::{
+        deserialize_double_option, validate_optional_accent_color, BoardCustomField, FeedbackEntry,
+        Item,
+    },
     notifications::{
         handle_assignment_transition_tx, mark_team_unassigned_notifications_read_tx,
         AssignmentTransition,
@@ -48,6 +51,7 @@ pub struct CreateItemRequest {
     pub deal_value_cents: Option<i64>,
     pub deal_contact: Option<String>,
     pub due_date: Option<NaiveDate>,
+    pub color: Option<String>,
     pub custom_fields: Option<Value>,
 }
 
@@ -78,6 +82,8 @@ pub struct UpdateItemRequest {
     pub deal_contact: Option<Option<String>>,
     #[serde(default, deserialize_with = "deserialize_double_option")]
     pub due_date: Option<Option<NaiveDate>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    pub color: Option<Option<String>>,
     pub custom_fields: Option<Value>,
 }
 
@@ -296,6 +302,8 @@ pub async fn create_item(
         None => None,
     };
 
+    let color = validate_optional_accent_color(payload.color.as_deref())?;
+
     if let Some(points) = payload.story_points {
         if points < 0 {
             return Err(AppError::BadRequest(
@@ -459,21 +467,21 @@ pub async fn create_item(
             id, organization_id, board_id, column_id, sprint_id, parent_item_id,
             assignee_user_id, assignee_team_id, item_type, title,
             description, priority, severity, build_version, story_points,
-            deal_value_cents, deal_contact, due_date, custom_fields,
+            deal_value_cents, deal_contact, due_date, color, custom_fields,
             position, created_by, completed_at
         )
         VALUES (
             $1, $2, $3, $4, $5, $6, $7, $8, $9, $10,
             $11, $12, $13, $14, $15,
-            $16, $17, $18, $19,
-            $20, $21,
-            CASE WHEN $22 THEN now() ELSE NULL END
+            $16, $17, $18, $19, $20,
+            $21, $22,
+            CASE WHEN $23 THEN now() ELSE NULL END
         )
         RETURNING
             id, organization_id, board_id, column_id, sprint_id, parent_item_id,
             assignee_user_id, assignee_team_id, item_type, title,
             description, priority, severity, build_version, story_points,
-            deal_value_cents, deal_contact, due_date, custom_fields, position, feedback_count,
+            deal_value_cents, deal_contact, due_date, color, custom_fields, position, feedback_count,
             created_by, completed_at, archived_at, created_at, updated_at
         "#,
     )
@@ -495,6 +503,7 @@ pub async fn create_item(
     .bind(payload.deal_value_cents)
     .bind(&deal_contact)
     .bind(payload.due_date)
+    .bind(&color)
     .bind(&validated_custom_fields)
     .bind(next_position)
     .bind(auth.user_id)
@@ -544,7 +553,7 @@ pub async fn update_item(
             id, organization_id, board_id, column_id, sprint_id, parent_item_id,
             assignee_user_id, assignee_team_id, item_type, title,
             description, priority, severity, build_version, story_points,
-            deal_value_cents, deal_contact, due_date, custom_fields, position, feedback_count,
+            deal_value_cents, deal_contact, due_date, color, custom_fields, position, feedback_count,
             created_by, completed_at, archived_at, created_at, updated_at
         FROM items
         WHERE id = $1 AND organization_id = $2
@@ -742,6 +751,11 @@ pub async fn update_item(
         None => existing.deal_contact,
     };
 
+    let next_color = match payload.color {
+        Some(opt) => validate_optional_accent_color(opt.as_deref())?,
+        None => existing.color.clone(),
+    };
+
     let updated = sqlx::query_as::<_, Item>(
         r#"
         UPDATE items
@@ -760,14 +774,15 @@ pub async fn update_item(
             deal_value_cents = $12,
             deal_contact = $13,
             due_date = $14,
-            custom_fields = $15,
+            color = $15,
+            custom_fields = $16,
             updated_at = now()
-        WHERE id = $16 AND organization_id = $17
+        WHERE id = $17 AND organization_id = $18
         RETURNING
             id, organization_id, board_id, column_id, sprint_id, parent_item_id,
             assignee_user_id, assignee_team_id, item_type, title,
             description, priority, severity, build_version, story_points,
-            deal_value_cents, deal_contact, due_date, custom_fields, position, feedback_count,
+            deal_value_cents, deal_contact, due_date, color, custom_fields, position, feedback_count,
             created_by, completed_at, archived_at, created_at, updated_at
         "#,
     )
@@ -785,6 +800,7 @@ pub async fn update_item(
     .bind(next_deal_value_cents)
     .bind(&next_deal_contact)
     .bind(next_due_date)
+    .bind(&next_color)
     .bind(&next_custom_fields)
     .bind(item_id)
     .bind(auth.organization_id)
@@ -847,7 +863,7 @@ pub async fn move_item(
             id, organization_id, board_id, column_id, sprint_id, parent_item_id,
             assignee_user_id, assignee_team_id, item_type, title,
             description, priority, severity, build_version, story_points,
-            deal_value_cents, deal_contact, due_date, custom_fields, position, feedback_count,
+            deal_value_cents, deal_contact, due_date, color, custom_fields, position, feedback_count,
             created_by, completed_at, archived_at, created_at, updated_at
         FROM items
         WHERE id = $1 AND organization_id = $2
@@ -1075,7 +1091,7 @@ pub async fn move_item(
             id, organization_id, board_id, column_id, sprint_id, parent_item_id,
             assignee_user_id, assignee_team_id, item_type, title,
             description, priority, severity, build_version, story_points,
-            deal_value_cents, deal_contact, due_date, custom_fields, position, feedback_count,
+            deal_value_cents, deal_contact, due_date, color, custom_fields, position, feedback_count,
             created_by, completed_at, archived_at, created_at, updated_at
         FROM items
         WHERE id = $1 AND organization_id = $2
@@ -1221,7 +1237,7 @@ pub async fn archive_item(
             id, organization_id, board_id, column_id, sprint_id, parent_item_id,
             assignee_user_id, assignee_team_id, item_type, title,
             description, priority, severity, build_version, story_points,
-            deal_value_cents, deal_contact, due_date, custom_fields, position, feedback_count,
+            deal_value_cents, deal_contact, due_date, color, custom_fields, position, feedback_count,
             created_by, completed_at, archived_at, created_at, updated_at
         "#,
     )
@@ -1272,7 +1288,7 @@ pub async fn restore_item(
             id, organization_id, board_id, column_id, sprint_id, parent_item_id,
             assignee_user_id, assignee_team_id, item_type, title,
             description, priority, severity, build_version, story_points,
-            deal_value_cents, deal_contact, due_date, custom_fields, position, feedback_count,
+            deal_value_cents, deal_contact, due_date, color, custom_fields, position, feedback_count,
             created_by, completed_at, archived_at, created_at, updated_at
         "#,
     )

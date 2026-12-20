@@ -2,7 +2,7 @@
 
 Ensure `main` includes the UI/UX polish merge (`d915c05`), then create branch `feat/milestone-10` and execute these slices sequentially. Run all verification checks in `AGENTS.md` (`cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`, and `npm run typecheck && npm run build`) before each commit.
 
-- [ ] **Slice 1: Migration (`0010_milestone_10.sql`) & Card Dependencies / Blockers API**
+- [x] **Slice 1: Migration (`0010_milestone_10.sql`) & Card Dependencies / Blockers API**
   - Add SQLx migration `0010_milestone_10.sql` creating `item_dependencies`, `card_templates` (including `color`), and `recurring_rules`, plus `color` columns with `CHECK` constraints on `users`, `teams`, and `items`.
   - Implement `GET/POST /api/v1/items/:id/dependencies` and `DELETE /api/v1/items/:id/dependencies/:blocker_item_id` with same-board enforcement, recursive CTE cycle detection (`409 Conflict`), and `ensure_board_access` isolation.
   - Extend `Item` SQL queries with `open_blocker_count` and `blocking_count` rollups (`#[sqlx(default)]`), plus colour-coding fields (`color`) on `UserSummary`, `OrgMember`, `TeamMember`, `Team`, and `Item` across existing auth/org/team/item endpoints with strict allowlist validation.

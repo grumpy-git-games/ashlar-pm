@@ -7,6 +7,7 @@ pub mod columns;
 pub mod comments;
 pub mod custom_fields;
 pub mod demo;
+pub mod dependencies;
 pub mod exports;
 pub mod feedback;
 pub mod health;

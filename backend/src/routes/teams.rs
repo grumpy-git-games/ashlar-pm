@@ -15,7 +15,7 @@ use crate::{
     auth::AuthUser,
     error::{AppError, AppResult},
     events::emit_org_event_tx,
-    models::{deserialize_double_option, Team},
+    models::{deserialize_double_option, validate_accent_color, Team},
     notifications::NotificationEvent,
     AppState,
 };
@@ -30,6 +30,7 @@ pub struct CreateTeamRequest {
     pub team_type: Option<String>,
     pub parent_team_id: Option<Uuid>,
     pub leader_user_id: Option<Uuid>,
+    pub color: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -42,6 +43,7 @@ pub struct UpdateTeamRequest {
     pub parent_team_id: Option<Option<Uuid>>,
     #[serde(default, deserialize_with = "deserialize_double_option")]
     pub leader_user_id: Option<Option<Uuid>>,
+    pub color: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -62,6 +64,7 @@ pub struct TeamMemberSummary {
     pub user_id: Uuid,
     pub email: String,
     pub display_name: String,
+    pub color: Option<String>,
     pub org_role: String,
     pub team_role: String,
     pub can_manage_roster: bool,
@@ -76,6 +79,7 @@ pub struct TeamWithMembers {
     pub team_type: String,
     pub parent_team_id: Option<Uuid>,
     pub leader_user_id: Option<Uuid>,
+    pub color: String,
     pub created_at: DateTime<Utc>,
     pub members: Vec<TeamMemberSummary>,
     pub unassigned_triage_count: i64,
@@ -116,6 +120,7 @@ struct TeamMemberJoinRow {
     user_id: Uuid,
     email: String,
     display_name: String,
+    color: Option<String>,
     org_role: String,
     team_role: String,
     can_manage_roster: bool,
@@ -308,6 +313,7 @@ async fn load_team_with_members_tx(
             u.id AS user_id,
             u.email,
             u.display_name,
+            u.color,
             om.role AS org_role,
             tm.team_role,
             tm.can_manage_roster
@@ -389,6 +395,7 @@ async fn load_team_with_members_tx(
         team_type: team.team_type,
         parent_team_id: team.parent_team_id,
         leader_user_id: team.leader_user_id,
+        color: team.color,
         created_at: team.created_at,
         members,
         unassigned_triage_count,
@@ -401,7 +408,7 @@ pub async fn list_teams(
 ) -> AppResult<Json<Vec<TeamWithMembers>>> {
     let teams = sqlx::query_as::<_, Team>(
         r#"
-        SELECT id, organization_id, name, description, team_type, parent_team_id, leader_user_id, created_at
+        SELECT id, organization_id, name, description, team_type, parent_team_id, leader_user_id, color, created_at
         FROM teams
         WHERE organization_id = $1
         ORDER BY lower(name) ASC
@@ -418,6 +425,7 @@ pub async fn list_teams(
             u.id AS user_id,
             u.email,
             u.display_name,
+            u.color,
             om.role AS org_role,
             tm.team_role,
             tm.can_manage_roster
@@ -442,6 +450,7 @@ pub async fn list_teams(
                 user_id: row.user_id,
                 email: row.email,
                 display_name: row.display_name,
+                color: row.color,
                 org_role: row.org_role,
                 team_role: row.team_role,
                 can_manage_roster: row.can_manage_roster,
@@ -521,6 +530,7 @@ pub async fn list_teams(
                 team_type: team.team_type,
                 parent_team_id: team.parent_team_id,
                 leader_user_id: team.leader_user_id,
+                color: team.color,
                 created_at: team.created_at,
                 members,
                 unassigned_triage_count,
@@ -549,6 +559,8 @@ pub async fn create_team(
         .filter(|s| !s.is_empty())
         .map(str::to_string);
     let team_type = normalize_team_type(payload.team_type.as_deref())?;
+    let color = validate_accent_color(payload.color.as_deref().map(str::trim).unwrap_or("slate"))?
+        .to_string();
 
     let mut tx = state.db.begin().await?;
 
@@ -575,9 +587,9 @@ pub async fn create_team(
     let team_id = Uuid::new_v4();
     let team = sqlx::query_as::<_, Team>(
         r#"
-        INSERT INTO teams (id, organization_id, name, description, team_type, parent_team_id, leader_user_id)
-        VALUES ($1, $2, $3, $4, $5, $6, $7)
-        RETURNING id, organization_id, name, description, team_type, parent_team_id, leader_user_id, created_at
+        INSERT INTO teams (id, organization_id, name, description, team_type, parent_team_id, leader_user_id, color)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+        RETURNING id, organization_id, name, description, team_type, parent_team_id, leader_user_id, color, created_at
         "#,
     )
     .bind(team_id)
@@ -587,6 +599,7 @@ pub async fn create_team(
     .bind(&team_type)
     .bind(payload.parent_team_id)
     .bind(payload.leader_user_id)
+    .bind(&color)
     .fetch_one(&mut *tx)
     .await
     .map_err(|err| {
@@ -670,7 +683,7 @@ pub async fn update_team(
 
     let existing = sqlx::query_as::<_, Team>(
         r#"
-        SELECT id, organization_id, name, description, team_type, parent_team_id, leader_user_id, created_at
+        SELECT id, organization_id, name, description, team_type, parent_team_id, leader_user_id, color, created_at
         FROM teams
         WHERE id = $1 AND organization_id = $2
         FOR UPDATE
@@ -742,12 +755,17 @@ pub async fn update_team(
         None => existing.leader_user_id,
     };
 
+    let next_color = match payload.color {
+        Some(c) => validate_accent_color(c.trim())?.to_string(),
+        None => existing.color.clone(),
+    };
+
     let updated = sqlx::query_as::<_, Team>(
         r#"
         UPDATE teams
-        SET name = $1, description = $2, team_type = $3, parent_team_id = $4, leader_user_id = $5
-        WHERE id = $6 AND organization_id = $7
-        RETURNING id, organization_id, name, description, team_type, parent_team_id, leader_user_id, created_at
+        SET name = $1, description = $2, team_type = $3, parent_team_id = $4, leader_user_id = $5, color = $6
+        WHERE id = $7 AND organization_id = $8
+        RETURNING id, organization_id, name, description, team_type, parent_team_id, leader_user_id, color, created_at
         "#,
     )
     .bind(&next_name)
@@ -755,6 +773,7 @@ pub async fn update_team(
     .bind(&next_team_type)
     .bind(next_parent_team_id)
     .bind(next_leader_id)
+    .bind(&next_color)
     .bind(team_id)
     .bind(auth.organization_id)
     .fetch_one(&mut *tx)
@@ -914,7 +933,7 @@ pub async fn add_team_member(
 
     let team = sqlx::query_as::<_, Team>(
         r#"
-        SELECT id, organization_id, name, description, team_type, parent_team_id, leader_user_id, created_at
+        SELECT id, organization_id, name, description, team_type, parent_team_id, leader_user_id, color, created_at
         FROM teams
         WHERE id = $1 AND organization_id = $2
         FOR UPDATE
@@ -993,7 +1012,7 @@ pub async fn update_team_member(
 
     let team = sqlx::query_as::<_, Team>(
         r#"
-        SELECT id, organization_id, name, description, team_type, parent_team_id, leader_user_id, created_at
+        SELECT id, organization_id, name, description, team_type, parent_team_id, leader_user_id, color, created_at
         FROM teams
         WHERE id = $1 AND organization_id = $2
         FOR UPDATE
@@ -1077,7 +1096,7 @@ pub async fn remove_team_member(
 
     let team = sqlx::query_as::<_, Team>(
         r#"
-        SELECT id, organization_id, name, description, team_type, parent_team_id, leader_user_id, created_at
+        SELECT id, organization_id, name, description, team_type, parent_team_id, leader_user_id, color, created_at
         FROM teams
         WHERE id = $1 AND organization_id = $2
         FOR UPDATE

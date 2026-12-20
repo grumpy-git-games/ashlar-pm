@@ -987,7 +987,7 @@ pub async fn get_board_state(
                 i.id, i.organization_id, i.board_id, i.column_id, i.sprint_id, i.parent_item_id,
                 i.assignee_user_id, i.assignee_team_id, i.item_type, i.title,
                 i.description, i.priority, i.severity, i.build_version, i.story_points,
-                i.deal_value_cents, i.deal_contact, i.due_date, i.custom_fields, i.position, i.feedback_count,
+                i.deal_value_cents, i.deal_contact, i.due_date, i.color, i.custom_fields, i.position, i.feedback_count,
                 i.created_by, i.completed_at, i.archived_at, i.created_at, i.updated_at,
                 COALESCE((
                     SELECT COUNT(*)
@@ -1005,7 +1005,28 @@ pub async fn get_board_state(
                       AND sub.organization_id = i.organization_id
                       AND sub.archived_at IS NULL
                       AND sc.is_done_column = true
-                ), 0) AS subtask_done
+                ), 0) AS subtask_done,
+                COALESCE((
+                    SELECT COUNT(*)
+                    FROM item_dependencies dep
+                    INNER JOIN items bi
+                        ON bi.id = dep.blocker_item_id AND bi.organization_id = dep.organization_id
+                    INNER JOIN columns bc
+                        ON bc.id = bi.column_id AND bc.organization_id = bi.organization_id
+                    WHERE dep.blocked_item_id = i.id
+                      AND dep.organization_id = i.organization_id
+                      AND bi.archived_at IS NULL
+                      AND bc.is_done_column = false
+                ), 0) AS open_blocker_count,
+                COALESCE((
+                    SELECT COUNT(*)
+                    FROM item_dependencies dep
+                    INNER JOIN items bd
+                        ON bd.id = dep.blocked_item_id AND bd.organization_id = dep.organization_id
+                    WHERE dep.blocker_item_id = i.id
+                      AND dep.organization_id = i.organization_id
+                      AND bd.archived_at IS NULL
+                ), 0) AS blocking_count
             FROM items i
             WHERE i.board_id = $1 AND i.organization_id = $2
             ORDER BY i.column_id ASC, i.position ASC
@@ -1022,7 +1043,7 @@ pub async fn get_board_state(
                 i.id, i.organization_id, i.board_id, i.column_id, i.sprint_id, i.parent_item_id,
                 i.assignee_user_id, i.assignee_team_id, i.item_type, i.title,
                 i.description, i.priority, i.severity, i.build_version, i.story_points,
-                i.deal_value_cents, i.deal_contact, i.due_date, i.custom_fields, i.position, i.feedback_count,
+                i.deal_value_cents, i.deal_contact, i.due_date, i.color, i.custom_fields, i.position, i.feedback_count,
                 i.created_by, i.completed_at, i.archived_at, i.created_at, i.updated_at,
                 COALESCE((
                     SELECT COUNT(*)
@@ -1040,7 +1061,28 @@ pub async fn get_board_state(
                       AND sub.organization_id = i.organization_id
                       AND sub.archived_at IS NULL
                       AND sc.is_done_column = true
-                ), 0) AS subtask_done
+                ), 0) AS subtask_done,
+                COALESCE((
+                    SELECT COUNT(*)
+                    FROM item_dependencies dep
+                    INNER JOIN items bi
+                        ON bi.id = dep.blocker_item_id AND bi.organization_id = dep.organization_id
+                    INNER JOIN columns bc
+                        ON bc.id = bi.column_id AND bc.organization_id = bi.organization_id
+                    WHERE dep.blocked_item_id = i.id
+                      AND dep.organization_id = i.organization_id
+                      AND bi.archived_at IS NULL
+                      AND bc.is_done_column = false
+                ), 0) AS open_blocker_count,
+                COALESCE((
+                    SELECT COUNT(*)
+                    FROM item_dependencies dep
+                    INNER JOIN items bd
+                        ON bd.id = dep.blocked_item_id AND bd.organization_id = dep.organization_id
+                    WHERE dep.blocker_item_id = i.id
+                      AND dep.organization_id = i.organization_id
+                      AND bd.archived_at IS NULL
+                ), 0) AS blocking_count
             FROM items i
             WHERE i.board_id = $1 AND i.organization_id = $2 AND i.archived_at IS NULL
             ORDER BY i.column_id ASC, i.position ASC
@@ -1331,7 +1373,7 @@ pub async fn get_release_notes(
             i.id, i.organization_id, i.board_id, i.column_id, i.sprint_id, i.parent_item_id,
             i.assignee_user_id, i.assignee_team_id, i.item_type, i.title,
             i.description, i.priority, i.severity, i.build_version, i.story_points,
-            i.deal_value_cents, i.deal_contact, i.due_date, i.custom_fields, i.position, i.feedback_count,
+            i.deal_value_cents, i.deal_contact, i.due_date, i.color, i.custom_fields, i.position, i.feedback_count,
             i.created_by, i.completed_at, i.archived_at, i.created_at, i.updated_at
         FROM items i
         INNER JOIN columns c ON c.id = i.column_id AND c.organization_id = i.organization_id
@@ -1469,6 +1511,7 @@ mod tests {
                 None
             },
             due_date: None,
+            color: None,
             custom_fields: serde_json::json!({}),
             position: 0,
             feedback_count: if item_type == "bug" { 2 } else { 0 },
@@ -1479,6 +1522,8 @@ mod tests {
             updated_at: now,
             subtask_total: 0,
             subtask_done: 0,
+            open_blocker_count: 0,
+            blocking_count: 0,
         }
     }
 

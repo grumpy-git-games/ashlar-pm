@@ -372,6 +372,15 @@ pub fn build_router_with_static(state: AppState, static_dir: Option<&Path>) -> R
             get(routes::items::list_item_subtasks),
         )
         .route(
+            "/items/{id}/dependencies",
+            get(routes::dependencies::list_item_dependencies)
+                .post(routes::dependencies::add_item_dependency),
+        )
+        .route(
+            "/items/{id}/dependencies/{blocker_item_id}",
+            delete(routes::dependencies::remove_item_dependency),
+        )
+        .route(
             "/items/{id}/watchers",
             get(routes::comments::list_item_watchers),
         )

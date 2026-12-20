@@ -17,7 +17,9 @@ use crate::{
     },
     demo::{is_demo_email, DEMO_ORG_SLUG},
     error::{AppError, AppResult},
-    models::{OrganizationSummary, UserSummary},
+    models::{
+        deserialize_double_option, validate_optional_accent_color, OrganizationSummary, UserSummary,
+    },
     outbound::{enqueue_smtp_email_tx, EmailMessage},
     AppState,
 };
@@ -40,7 +42,9 @@ pub struct LoginRequest {
 
 #[derive(Deserialize)]
 pub struct UpdateProfileRequest {
-    pub display_name: String,
+    pub display_name: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    pub color: Option<Option<String>>,
 }
 
 #[derive(Serialize, FromRow)]
@@ -124,6 +128,7 @@ struct LoginUserRow {
     email: String,
     password_hash: String,
     display_name: String,
+    color: Option<String>,
     created_at: DateTime<Utc>,
 }
 
@@ -328,7 +333,7 @@ pub async fn register(
         r#"
         INSERT INTO users (id, email, password_hash, display_name)
         VALUES ($1, $2, $3, $4)
-        RETURNING id, email, display_name, created_at
+        RETURNING id, email, display_name, color, created_at
         "#,
     )
     .bind(user_id)
@@ -502,7 +507,7 @@ pub async fn login(
 
     let user_row = sqlx::query_as::<_, LoginUserRow>(
         r#"
-        SELECT id, email, password_hash, display_name, created_at
+        SELECT id, email, password_hash, display_name, color, created_at
         FROM users
         WHERE email = $1
         "#,
@@ -576,6 +581,7 @@ pub async fn login(
                 id: user_row.id,
                 email: user_row.email,
                 display_name: user_row.display_name,
+                color: user_row.color,
                 created_at: user_row.created_at,
             },
             organization: OrganizationSummary {
@@ -616,23 +622,36 @@ pub async fn update_profile(
     State(state): State<AppState>,
     Json(payload): Json<UpdateProfileRequest>,
 ) -> AppResult<Json<UserSummary>> {
-    let display_name = payload.display_name.trim().to_string();
-    let char_len = display_name.chars().count();
-    if char_len == 0 || char_len > MAX_DISPLAY_NAME_CHARS {
-        return Err(AppError::BadRequest(format!(
-            "display_name must be between 1 and {MAX_DISPLAY_NAME_CHARS} characters"
-        )));
-    }
+    let display_name = match payload.display_name {
+        Some(raw) => {
+            let trimmed = raw.trim().to_string();
+            let char_len = trimmed.chars().count();
+            if char_len == 0 || char_len > MAX_DISPLAY_NAME_CHARS {
+                return Err(AppError::BadRequest(format!(
+                    "display_name must be between 1 and {MAX_DISPLAY_NAME_CHARS} characters"
+                )));
+            }
+            trimmed
+        }
+        None => auth.display_name.clone(),
+    };
+
+    let next_color = match payload.color {
+        Some(opt) => validate_optional_accent_color(opt.as_deref())?,
+        None => auth.user_color.clone(),
+    };
 
     let updated = sqlx::query_as::<_, UserSummary>(
         r#"
         UPDATE users
-        SET display_name = $1
-        WHERE id = $2
-        RETURNING id, email, display_name, created_at
+        SET display_name = $1,
+            color = $2
+        WHERE id = $3
+        RETURNING id, email, display_name, color, created_at
         "#,
     )
     .bind(&display_name)
+    .bind(&next_color)
     .bind(auth.user_id)
     .fetch_one(&state.db)
     .await?;
@@ -976,6 +995,7 @@ pub async fn me(auth: AuthUser, State(state): State<AppState>) -> Json<AuthRespo
             id: auth.user_id,
             email: auth.email,
             display_name: auth.display_name,
+            color: auth.user_color,
             created_at: auth.user_created_at,
         },
         organization: OrganizationSummary {

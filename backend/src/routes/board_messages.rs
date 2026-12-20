@@ -1000,7 +1000,7 @@ pub async fn promote_board_message(
             id, organization_id, board_id, column_id, sprint_id, parent_item_id,
             assignee_user_id, assignee_team_id, item_type, title,
             description, priority, severity, build_version, story_points,
-            deal_value_cents, deal_contact, due_date, custom_fields, position, feedback_count,
+            deal_value_cents, deal_contact, due_date, color, custom_fields, position, feedback_count,
             created_by, completed_at, archived_at, created_at, updated_at
         "#,
     )
