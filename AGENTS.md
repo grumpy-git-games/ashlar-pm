@@ -6,7 +6,7 @@
 
 ## 2. Locked Tech Stack
 - **Monorepo Layout:**
-  - `/backend` — Rust crate `ashlar-pm` (`axum`, `tokio`, `sqlx` with Postgres, `argon2`, `tower-http`, `serde`, `uuid`, `chrono`, `thiserror`)
+  - `/backend` — Rust crate `ashlar-pm` (`axum`, `tokio`, `sqlx` with Postgres, `argon2`, `aes-gcm`, `hmac`, `sha2`, `hex`, `lettre`, `reqwest`, `url`, `rand`, `tower-http`, `tracing`, `tracing-subscriber`, `dotenvy`, `serde`, `serde_json`, `uuid`, `chrono`, `thiserror`)
   - `/frontend` — Vite + React + TypeScript + Tailwind CSS + `@dnd-kit/core` + `lucide-react`
   - `/deploy` — Multi-stage `Dockerfile` (builds frontend static bundle and compiles the `ashlar-pm` Rust binary; frontend embedded or served statically by Axum) + `docker-compose.yml` (`ashlar-pm` + PostgreSQL 16)
 - **Database:** PostgreSQL 16 via `sqlx` migrations (`/backend/migrations`).
@@ -21,12 +21,12 @@
 ## 4. Visual & UX Guardrails
 - **Theme:** Crisp minimalist Light & Dark mode defaulting to OS `prefers-color-scheme`, with a manual theme toggle in the user menu.
 - **Palette:** Slate-blue charcoal (`#1E242B` / `#2A323D`) dark surfaces, warm off-white (`#F8F9FA`) light surfaces, muted brass (`#C59B27` / `#D4AF37`) primary accents, high-contrast accessible status badges.
-- **Gamification:** Minimal, calm, and toggleable per board (`gamification_enabled` boolean, default `false`). When enabled in Milestone 1, display a clean "Triage Inbox Health / Milestone Progress" bar in the board header—no popups, confetti, or individual leaderboards.
+- **Gamification:** Minimal, calm, and toggleable per board (`gamification_enabled` boolean, default `false`). When enabled, display a clean "Triage Inbox Health / Milestone Progress" bar in the board header—no popups, confetti, or individual leaderboards.
 
 ## 5. Git & Definition of Done
-- Work on feature branches (`feat/milestone-1`), committing atomically per vertical slice.
+- Work on feature branches (`feat/<milestone-or-feature>`, `fix/<topic>`, or `chore/<topic>`), committing atomically per vertical slice.
 - Before marking any task or branch ready to merge, run and pass:
   1. `cargo fmt --check`
   2. `cargo clippy --all-targets -- -D warnings`
-  3. `cargo test`
+  3. `cargo test -- --test-threads=1`
   4. `npm run typecheck && npm run build` (inside `/frontend`)

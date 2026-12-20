@@ -75,7 +75,7 @@ dependencies = [
 
 [[package]]
 name = "ashlar-pm"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "aes-gcm",
  "argon2",
