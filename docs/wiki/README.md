@@ -37,23 +37,3 @@ flowchart LR
     Sprint --> Notes["Release Notes (Markdown)"]
     Board --> Audit["Immutable Audit Log & Exports"]
 ```
-
----
-
-## Screenshot Capture Checklist
-
-This wiki includes ready-to-fill screenshot slots pointing to `docs/wiki/images/*.png`. Drop PNGs captured from a desktop browser (recommended width **1280px–1440px**, dark or light mode) into `docs/wiki/images/` using these filenames:
-
-- [ ] `docs/wiki/images/01-login-screen.png` — Sign-in screen showing the Ashlar banner and optional demo login
-- [ ] `docs/wiki/images/01-account-security.png` — **Account & Security** modal showing Profile accent colour picker and Active Sessions
-- [ ] `docs/wiki/images/02-kanban-board.png` — Active Kanban board showing colour-coded cards, column counts, and Milestone Progress bar
-- [ ] `docs/wiki/images/02-table-calendar-view.png` — **Table** or **Calendar** view switcher with filters expanded
-- [ ] `docs/wiki/images/02-global-search-my-work.png` — **`Cmd/Ctrl+K`** Global Search & My Work modal
-- [ ] `docs/wiki/images/03-card-summary-modal.png` — Quick **Card Summary** lightbox (`CardSummaryModal`)
-- [ ] `docs/wiki/images/03-card-automation.png` — **Board Settings → Templates & Recurring Tasks** panel
-- [ ] `docs/wiki/images/04-unified-inbox.png` — Unified **Inbox** drawer (Notifications, Feedback Triage, Team Queue)
-- [ ] `docs/wiki/images/04-board-discussion.png` — **Board Discussion** drawer with `@mentions`, threaded replies, and attachment
-- [ ] `docs/wiki/images/05-teams-and-hr.png` — **Workspace Settings → Teams** or restricted HR board privacy warning
-- [ ] `docs/wiki/images/06-outbound-webhooks.png` — **Outbound Webhooks** configuration & delivery history
-
-> **Tip:** You can capture all of these quickly against a local sandbox started with `SEED_DEMO_DATA=true` (`ashlar@example.com` / `ashlarexample`).
