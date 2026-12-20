@@ -151,9 +151,9 @@ export function KanbanCard({
     (typeInfo.show_story_points && item.story_points !== null) ||
     item.feedback_count > 0;
 
-  const accentBorderClass = item.color
-    ? `border-l-4 ${getAccentBorderLeftClass(item.color)}`
-    : '';
+  const borderBaseClass = item.color
+    ? `border-y border-r border-y-slate-200 border-r-slate-200 dark:border-y-slate-700/90 dark:border-r-slate-700/90 border-l-4 ${getAccentBorderLeftClass(item.color)} hover:border-y-[#C59B27]/70 hover:border-r-[#C59B27]/70 dark:hover:border-y-[#D4AF37]/70 dark:hover:border-r-[#D4AF37]/70`
+    : 'border border-slate-200 dark:border-slate-700/90 hover:border-[#C59B27]/70 dark:hover:border-[#D4AF37]/70';
 
   return (
     <div
@@ -166,7 +166,7 @@ export function KanbanCard({
         onClick?.(item);
       }}
       aria-label={!isOverlay ? `Card: ${item.title}. Click to view or drag to move.` : undefined}
-      className={`group rounded-lg border border-slate-200 dark:border-slate-700/90 ${accentBorderClass} bg-white dark:bg-[#2A323D] p-3 shadow-sm hover:border-[#C59B27]/70 dark:hover:border-[#D4AF37]/70 transition-colors select-none focus:outline-none focus-visible:ring-2 focus-visible:ring-[#C59B27] ${
+      className={`group rounded-lg ${borderBaseClass} bg-white dark:bg-[#2A323D] p-3 shadow-sm transition-colors select-none focus:outline-none focus-visible:ring-2 focus-visible:ring-[#C59B27] ${
         isOverlay
           ? 'cursor-grabbing shadow-xl ring-2 ring-[#C59B27]/60'
           : 'cursor-grab active:cursor-grabbing'

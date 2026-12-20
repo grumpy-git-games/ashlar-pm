@@ -72,14 +72,14 @@ export const ACCENT_DOT_CLASSES: Record<AccentColor, string> = {
 };
 
 export const ACCENT_BORDER_LEFT_CLASSES: Record<AccentColor, string> = {
-  slate: 'border-l-slate-500',
-  rose: 'border-l-rose-500',
-  sky: 'border-l-sky-500',
-  emerald: 'border-l-emerald-500',
-  amber: 'border-l-amber-500',
-  indigo: 'border-l-indigo-500',
-  violet: 'border-l-violet-500',
-  orange: 'border-l-orange-500',
+  slate: 'border-l-slate-500 dark:border-l-slate-400',
+  rose: 'border-l-rose-500 dark:border-l-rose-400',
+  sky: 'border-l-sky-500 dark:border-l-sky-400',
+  emerald: 'border-l-emerald-500 dark:border-l-emerald-400',
+  amber: 'border-l-amber-500 dark:border-l-amber-400',
+  indigo: 'border-l-indigo-500 dark:border-l-indigo-400',
+  violet: 'border-l-violet-500 dark:border-l-violet-400',
+  orange: 'border-l-orange-500 dark:border-l-orange-400',
   brass: 'border-l-[#C59B27] dark:border-l-[#D4AF37]',
 };
 

@@ -380,9 +380,9 @@ export function BoardCalendarView({
                         const pillStyle = item.color
                           ? `border-l-4 ${getAccentBorderLeftClass(item.color)} bg-white dark:bg-[#1E242B] text-slate-900 dark:text-slate-100`
                           : isDone
-                            ? 'border-l-2 border-l-emerald-500 bg-emerald-50/70 dark:bg-emerald-950/35 text-slate-600 dark:text-slate-300'
+                            ? 'border-l-2 border-l-emerald-500 dark:border-l-emerald-400 bg-emerald-50/70 dark:bg-emerald-950/35 text-slate-600 dark:text-slate-300'
                             : overdue
-                              ? 'border-l-2 border-l-rose-500 bg-rose-50/80 dark:bg-rose-950/40 text-rose-950 dark:text-rose-100'
+                              ? 'border-l-2 border-l-rose-500 dark:border-l-rose-400 bg-rose-50/80 dark:bg-rose-950/40 text-rose-950 dark:text-rose-100'
                               : PRIORITY_CARD_ACCENT[item.priority];
 
                         return (
@@ -391,7 +391,7 @@ export function BoardCalendarView({
                             type="button"
                             onClick={() => onEditCard(item)}
                             title={`${item.title}${col ? ` · ${col.name}` : ''}${assignee ? ` · ${assignee}` : ''}${item.open_blocker_count > 0 ? ` · Blocked (${item.open_blocker_count})` : ''}`}
-                            className={`block w-full rounded border border-slate-200/80 dark:border-slate-700/80 px-1.5 py-1 text-left text-[11px] leading-tight hover:border-[#C59B27]/80 dark:hover:border-[#D4AF37]/80 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#C59B27] ${pillStyle}`}
+                            className={`block w-full rounded border-y border-r border-y-slate-200/80 border-r-slate-200/80 dark:border-y-slate-700/80 dark:border-r-slate-700/80 px-1.5 py-1 text-left text-[11px] leading-tight hover:border-y-[#C59B27]/80 hover:border-r-[#C59B27]/80 dark:hover:border-y-[#D4AF37]/80 dark:hover:border-r-[#D4AF37]/80 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#C59B27] ${pillStyle}`}
                           >
                             <div className="flex items-center gap-1 min-w-0">
                               {isDone && (
