@@ -37,6 +37,9 @@ export function ItemDependenciesPanel({
 
   useEffect(() => {
     let active = true;
+    setDeps(null);
+    setPickerOpen(false);
+    setQuery('');
     setLoading(true);
     setError(null);
     api

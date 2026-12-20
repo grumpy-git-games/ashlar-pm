@@ -481,15 +481,17 @@ export function BoardTableView({
                           <button
                             type="button"
                             onClick={() => onEditCard(item)}
-                            className="flex items-center gap-1.5 text-left text-xs sm:text-sm font-medium text-slate-900 dark:text-slate-100 hover:text-[#8c6b12] dark:hover:text-[#D4AF37] transition-colors line-clamp-2 focus:outline-none focus-visible:underline"
+                            className="flex items-start gap-1.5 text-left text-xs sm:text-sm font-medium text-slate-900 dark:text-slate-100 hover:text-[#8c6b12] dark:hover:text-[#D4AF37] transition-colors focus:outline-none focus-visible:underline"
                           >
                             {item.color && (
                               <span
-                                className={`h-2 w-2 shrink-0 rounded-full ${getAccentDotClass(item.color)}`}
+                                className={`mt-1.5 h-2 w-2 shrink-0 rounded-full ${getAccentDotClass(item.color)}`}
                                 aria-hidden="true"
                               />
                             )}
-                            <span className="truncate">{item.title}</span>
+                            <span className="line-clamp-2 break-words">
+                              {item.title}
+                            </span>
                           </button>
                         </div>
                       </td>

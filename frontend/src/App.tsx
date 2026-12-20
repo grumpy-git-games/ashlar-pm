@@ -782,17 +782,23 @@ export default function App() {
   );
 
   const [boardTemplates, setBoardTemplates] = useState<CardTemplate[]>([]);
+  const templatesSeqRef = useRef(0);
 
   const refreshBoardTemplates = useCallback(async (boardId: string | null) => {
+    const seq = ++templatesSeqRef.current;
     if (!boardId) {
       setBoardTemplates([]);
       return;
     }
     try {
       const list = await api.listCardTemplates(boardId);
-      setBoardTemplates(list);
+      if (templatesSeqRef.current === seq) {
+        setBoardTemplates(list);
+      }
     } catch {
-      setBoardTemplates([]);
+      if (templatesSeqRef.current === seq) {
+        setBoardTemplates([]);
+      }
     }
   }, []);
 

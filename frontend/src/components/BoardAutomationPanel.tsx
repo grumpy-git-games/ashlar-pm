@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   CalendarClock,
   FilePlus2,
@@ -85,7 +85,24 @@ export function BoardAutomationPanel({
   const [ruleEnabled, setRuleEnabled] = useState(true);
   const [ruleSaving, setRuleSaving] = useState(false);
 
+  const onTemplatesChangedRef = useRef(onTemplatesChanged);
+  onTemplatesChangedRef.current = onTemplatesChanged;
+  const loadSeqRef = useRef(0);
+
+  // Reset editor state whenever switching boards to prevent cross-board drafts/edits.
+  useEffect(() => {
+    setTemplates([]);
+    setRules([]);
+    setTplEditorOpen(false);
+    setEditingTplId(null);
+    setRuleEditorOpen(false);
+    setEditingRuleId(null);
+    setNewSubtaskTitle('');
+    setError(null);
+  }, [boardId]);
+
   const loadData = useCallback(async () => {
+    const seq = ++loadSeqRef.current;
     setLoading(true);
     setError(null);
     try {
@@ -93,20 +110,28 @@ export function BoardAutomationPanel({
         api.listCardTemplates(boardId),
         api.listRecurringRules(boardId),
       ]);
+      if (loadSeqRef.current !== seq) return;
       setTemplates(tplList);
       setRules(ruleList);
-      onTemplatesChanged?.(tplList);
+      onTemplatesChangedRef.current?.(tplList);
     } catch (err) {
+      if (loadSeqRef.current !== seq) return;
       setError(
         err instanceof ApiError ? err.message : 'Failed to load automation data'
       );
     } finally {
-      setLoading(false);
+      if (loadSeqRef.current === seq) {
+        setLoading(false);
+      }
     }
-  }, [boardId, onTemplatesChanged]);
+  }, [boardId]);
 
   useEffect(() => {
     void loadData();
+    const seqRef = loadSeqRef;
+    return () => {
+      seqRef.current += 1;
+    };
   }, [loadData]);
 
   function openNewTemplate() {
@@ -532,6 +557,8 @@ export function BoardAutomationPanel({
               <div className="flex gap-1.5">
                 <input
                   value={newSubtaskTitle}
+                  maxLength={200}
+                  disabled={tplSubtasks.length >= 25}
                   onChange={(e) => setNewSubtaskTitle(e.target.value)}
                   onKeyDown={(e) => {
                     if (e.key === 'Enter') {
@@ -539,13 +566,18 @@ export function BoardAutomationPanel({
                       handleAddSubtaskDraft();
                     }
                   }}
-                  placeholder="Add subtask title..."
-                  className="flex-1 rounded-md border border-slate-200 bg-white px-2.5 py-1 text-xs text-slate-800 dark:border-slate-600 dark:bg-[#2A323D] dark:text-slate-100"
+                  placeholder={
+                    tplSubtasks.length >= 25
+                      ? 'Subtask limit reached (25/25)'
+                      : 'Add subtask title...'
+                  }
+                  className="flex-1 rounded-md border border-slate-200 bg-white px-2.5 py-1 text-xs text-slate-800 disabled:opacity-50 dark:border-slate-600 dark:bg-[#2A323D] dark:text-slate-100"
                 />
                 <button
                   type="button"
+                  disabled={tplSubtasks.length >= 25 || !newSubtaskTitle.trim()}
                   onClick={handleAddSubtaskDraft}
-                  className="rounded-md border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-600 dark:bg-[#2A323D] dark:text-slate-200 dark:hover:bg-slate-700"
+                  className="rounded-md border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-50 dark:border-slate-600 dark:bg-[#2A323D] dark:text-slate-200 dark:hover:bg-slate-700"
                 >
                   Add
                 </button>

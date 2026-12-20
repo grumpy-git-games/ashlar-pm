@@ -178,20 +178,13 @@ pub async fn add_item_dependency(
         ));
     }
 
-    // Lock both items deterministically to prevent concurrent cycle creation.
-    let (first_id, second_id) = if blocker_item_id < blocked_item_id {
-        (blocker_item_id, blocked_item_id)
-    } else {
-        (blocked_item_id, blocker_item_id)
-    };
-    sqlx::query(
-        "SELECT id FROM items WHERE id IN ($1, $2) AND organization_id = $3 ORDER BY id FOR UPDATE",
-    )
-    .bind(first_id)
-    .bind(second_id)
-    .bind(auth.organization_id)
-    .fetch_all(&mut *tx)
-    .await?;
+    // Lock the parent board row to serialize concurrent dependency mutations and
+    // prevent 4+ node cycle races across disjoint item row locks under READ COMMITTED.
+    sqlx::query("SELECT id FROM boards WHERE id = $1 AND organization_id = $2 FOR UPDATE")
+        .bind(blocked_board_id)
+        .bind(auth.organization_id)
+        .fetch_one(&mut *tx)
+        .await?;
 
     // Recursive CTE: starting from blocked_item_id, follow downstream blocked edges.
     // If blocker_item_id is reachable, adding (blocker -> blocked) would create a cycle.

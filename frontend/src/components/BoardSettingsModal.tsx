@@ -751,7 +751,7 @@ export function BoardSettingsModal({
             members={members}
             teams={teams}
             onBoardChanged={onBoardUpdated}
-            onTemplatesChanged={() => onTemplatesChanged?.()}
+            onTemplatesChanged={onTemplatesChanged}
             onToast={(title) => pushToast({ title, tone: 'success' })}
           />
         ) : activeTab === 'webhooks' && canManageBoard ? (
