@@ -4,6 +4,7 @@ import {
   Calendar,
   CalendarDays,
   Columns3,
+  FilePlus2,
   FileText,
   Lock,
   MessageSquareText,
@@ -16,6 +17,7 @@ import type {
   BoardStateResponse,
   BoardViewMode,
   BurndownResponse,
+  CardTemplate,
   Sprint,
   TeamWithMembers,
 } from '../types';
@@ -40,6 +42,8 @@ interface BoardHeaderProps {
   onOpenReleaseNotes: () => void;
   onOpenSettings: () => void;
   onToggleGamification: (enabled: boolean) => Promise<void>;
+  templates?: CardTemplate[];
+  onInstantiateTemplate?: (template: CardTemplate) => Promise<void> | void;
 }
 
 export function BoardHeader({
@@ -60,6 +64,8 @@ export function BoardHeader({
   onOpenReleaseNotes,
   onOpenSettings,
   onToggleGamification,
+  templates = [],
+  onInstantiateTemplate,
 }: BoardHeaderProps) {
   const { board, columns, items, untriaged_feedback_count, total_feedback_count } =
     boardState;
@@ -202,6 +208,33 @@ export function BoardHeader({
                 );
               })}
             </div>
+
+            {/* New from Template quick picker */}
+            {templates.length > 0 && onInstantiateTemplate && (
+              <div className="relative flex items-center">
+                <FilePlus2 className="pointer-events-none absolute left-2 h-3.5 w-3.5 text-[#C59B27] dark:text-[#D4AF37]" />
+                <select
+                  aria-label="New card from template"
+                  defaultValue=""
+                  onChange={(e) => {
+                    const tplId = e.target.value;
+                    e.target.value = '';
+                    const found = templates.find((t) => t.id === tplId);
+                    if (found) void onInstantiateTemplate(found);
+                  }}
+                  className="rounded-lg border border-[#C59B27]/50 dark:border-[#D4AF37]/50 bg-[#F8F9FA] dark:bg-[#1E242B] pl-7 pr-2.5 py-1 text-xs font-medium text-slate-800 dark:text-slate-100 focus:border-[#C59B27] focus:outline-none"
+                >
+                  <option value="" disabled>
+                    From Template…
+                  </option>
+                  {templates.map((t) => (
+                    <option key={t.id} value={t.id}>
+                      {t.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
 
             {/* Sprint Selector */}
             <div className="flex items-center gap-1.5">

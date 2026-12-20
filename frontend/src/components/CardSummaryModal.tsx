@@ -3,6 +3,7 @@ import {
   Archive,
   ArchiveRestore,
   ArrowUpRight,
+  Ban,
   Bell,
   BellOff,
   Calendar,
@@ -10,6 +11,7 @@ import {
   Circle,
   CornerDownRight,
   Download,
+  FilePlus2,
   FileText,
   Inbox,
   ListChecks,
@@ -19,7 +21,6 @@ import {
   RefreshCw,
   Send,
   Trash2,
-  User,
   Users,
   X,
 } from 'lucide-react';
@@ -45,6 +46,9 @@ import type {
 import {
   canUserDeleteItem,
   canUserManageBoard,
+  getAccentAvatarClass,
+  getAccentDotClass,
+  getUserInitials,
   resolveItemTypeMeta,
 } from '../utils/itemMeta';
 import {
@@ -53,6 +57,7 @@ import {
   SafeMarkdown,
 } from '../utils/safeMarkdown';
 import { ConfirmAction } from './ConfirmAction';
+import { ItemDependenciesPanel } from './ItemDependenciesPanel';
 import {
   filterBoardMentionAudience,
   MentionTextarea,
@@ -82,6 +87,7 @@ interface CardSummaryModalProps {
   onArchiveToggle?: (item: Item) => Promise<void>;
   onDeleteItem?: (item: Item) => Promise<void>;
   onMutated?: () => Promise<void>;
+  onTemplatesChanged?: () => void;
 }
 
 const PRIORITY_BADGE: Record<Priority, string> = {
@@ -141,6 +147,7 @@ export function CardSummaryModal({
   onArchiveToggle,
   onDeleteItem,
   onMutated,
+  onTemplatesChanged,
 }: CardSummaryModalProps) {
   const { pushToast } = useToast();
   const commentsSectionRef = useRef<HTMLDivElement>(null);
@@ -537,6 +544,15 @@ export function CardSummaryModal({
                 {column.name}
               </span>
             )}
+            {item.open_blocker_count > 0 && (
+              <span
+                title={`${item.open_blocker_count} open blocker${item.open_blocker_count === 1 ? '' : 's'}`}
+                className="inline-flex items-center gap-1 rounded-full border border-rose-200 bg-rose-50 px-2 py-0.5 text-[10px] font-semibold text-rose-700 dark:border-rose-800/70 dark:bg-rose-950/60 dark:text-rose-300"
+              >
+                <Ban className="h-2.5 w-2.5" />
+                Blocked ({item.open_blocker_count})
+              </span>
+            )}
             {item.archived_at && (
               <span className="inline-flex items-center gap-1 rounded-full bg-slate-200 dark:bg-slate-700 px-2 py-0.5 text-[10px] font-semibold text-slate-600 dark:text-slate-300">
                 <Archive className="h-2.5 w-2.5" />
@@ -658,7 +674,11 @@ export function CardSummaryModal({
                   title={assignee.email}
                   className="inline-flex items-center gap-1.5 font-medium text-slate-800 dark:text-slate-200"
                 >
-                  <User className="h-3.5 w-3.5 text-slate-400 shrink-0" />
+                  <span
+                    className={`inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[9px] font-bold ${getAccentAvatarClass(assignee.color)}`}
+                  >
+                    {getUserInitials(assignee.display_name)}
+                  </span>
                   <span className="truncate">{assignee.display_name}</span>
                 </span>
               ) : (
@@ -674,7 +694,10 @@ export function CardSummaryModal({
               </span>
               {assignedTeam ? (
                 <span className="inline-flex items-center gap-1.5 font-medium text-slate-800 dark:text-slate-200">
-                  <Users className="h-3.5 w-3.5 text-[#C59B27] dark:text-[#D4AF37] shrink-0" />
+                  <span
+                    className={`h-2.5 w-2.5 shrink-0 rounded-full ${getAccentDotClass(assignedTeam.color)}`}
+                  />
+                  <Users className="h-3.5 w-3.5 text-slate-400 shrink-0" />
                   <span className="truncate">{assignedTeam.name}</span>
                 </span>
               ) : (
@@ -783,6 +806,21 @@ export function CardSummaryModal({
                 </span>
               </div>
             ))}
+          </div>
+
+          <div className="rounded-xl border border-slate-200 dark:border-slate-700 bg-[#F8F9FA] dark:bg-[#1E242B] p-3.5">
+            <ItemDependenciesPanel
+              itemId={item.id}
+              boardItems={boardItems}
+              compact
+              onNavigateItem={(targetId) => {
+                const found = boardItems.find((i) => i.id === targetId);
+                if (found) onSelectItem(found);
+              }}
+              onDependenciesChanged={() => {
+                void onMutated?.();
+              }}
+            />
           </div>
 
           {/* Description */}
@@ -1212,6 +1250,49 @@ export function CardSummaryModal({
             >
               Close
             </button>
+            {canManageBoard && (
+              <button
+                type="button"
+                onClick={async () => {
+                  try {
+                    const name = window.prompt(
+                      'Template name:',
+                      item.title.slice(0, 80)
+                    );
+                    if (!name?.trim()) return;
+                    await api.createCardTemplate(item.board_id, {
+                      name: name.trim(),
+                      item_type: item.item_type,
+                      title_template: item.title,
+                      description: item.description,
+                      priority: item.priority,
+                      default_column_id: item.column_id,
+                      assignee_user_id: item.assignee_user_id,
+                      assignee_team_id: item.assignee_team_id,
+                      color: item.color,
+                      story_points: item.story_points,
+                      custom_fields: item.custom_fields,
+                    });
+                    onTemplatesChanged?.();
+                    pushToast({
+                      title: `Saved template "${name.trim()}"`,
+                      tone: 'success',
+                    });
+                  } catch (err) {
+                    setError(
+                      err instanceof ApiError
+                        ? err.message
+                        : 'Failed to save template'
+                    );
+                  }
+                }}
+                className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-[#1E242B] px-3 text-xs font-medium text-slate-700 dark:text-slate-200 hover:border-[#C59B27] transition-colors"
+              >
+                <FilePlus2 className="h-3.5 w-3.5 text-[#C59B27] dark:text-[#D4AF37]" />
+                Save as Template
+              </button>
+            )}
+
             <button
               type="button"
               onClick={() => onOpenEdit(item)}

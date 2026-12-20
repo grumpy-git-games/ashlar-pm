@@ -110,6 +110,7 @@ struct ActiveSessionUserRow {
     id: Uuid,
     email: String,
     display_name: String,
+    color: Option<String>,
     created_at: DateTime<Utc>,
 }
 
@@ -200,6 +201,7 @@ pub async fn switch_org(
             id: auth.user_id,
             email: auth.email,
             display_name: auth.display_name,
+            color: auth.user_color,
             created_at: auth.user_created_at,
         },
         organization: OrganizationSummary {
@@ -220,7 +222,7 @@ pub async fn list_members(
 ) -> AppResult<Json<Vec<OrgMember>>> {
     let members = sqlx::query_as::<_, OrgMember>(
         r#"
-        SELECT u.id AS user_id, u.email, u.display_name, om.role
+        SELECT u.id AS user_id, u.email, u.display_name, om.role, u.color
         FROM organization_members om
         INNER JOIN users u ON u.id = om.user_id
         WHERE om.organization_id = $1
@@ -256,7 +258,7 @@ pub async fn update_member_role(
 
     let existing = sqlx::query_as::<_, OrgMember>(
         r#"
-        SELECT u.id AS user_id, u.email, u.display_name, om.role
+        SELECT u.id AS user_id, u.email, u.display_name, om.role, u.color
         FROM organization_members om
         INNER JOIN users u ON u.id = om.user_id
         WHERE om.organization_id = $1 AND om.user_id = $2
@@ -316,6 +318,7 @@ pub async fn update_member_role(
         email: existing.email,
         display_name: existing.display_name,
         role: next_role.to_string(),
+        color: existing.color,
     }))
 }
 
@@ -782,7 +785,7 @@ pub async fn accept_invite(
             let session_hash = hash_session_token(&raw_session, &state.session_secret);
             let user = sqlx::query_as::<_, ActiveSessionUserRow>(
                 r#"
-                SELECT u.id, u.email, u.display_name, u.created_at
+                SELECT u.id, u.email, u.display_name, u.color, u.created_at
                 FROM sessions s
                 INNER JOIN users u ON u.id = s.user_id
                 WHERE s.token_hash = $1 AND s.expires_at > now()
@@ -889,6 +892,7 @@ pub async fn accept_invite(
                 id: session_user.id,
                 email: session_user.email,
                 display_name: session_user.display_name,
+                color: session_user.color,
                 created_at: session_user.created_at,
             },
         )
@@ -924,7 +928,7 @@ pub async fn accept_invite(
             r#"
             INSERT INTO users (id, email, password_hash, display_name)
             VALUES ($1, $2, $3, $4)
-            RETURNING id, email, display_name, created_at
+            RETURNING id, email, display_name, color, created_at
             "#,
         )
         .bind(user_id)

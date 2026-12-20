@@ -30,6 +30,7 @@ struct DemoTargetUserRow {
     id: Uuid,
     email: String,
     display_name: String,
+    color: Option<String>,
     created_at: DateTime<Utc>,
     role: String,
 }
@@ -81,7 +82,7 @@ pub async fn switch_demo_user(
 
     let target = sqlx::query_as::<_, DemoTargetUserRow>(
         r#"
-        SELECT u.id, u.email, u.display_name, u.created_at, om.role
+        SELECT u.id, u.email, u.display_name, u.color, u.created_at, om.role
         FROM users u
         INNER JOIN organization_members om
             ON om.user_id = u.id AND om.organization_id = $1
@@ -118,6 +119,7 @@ pub async fn switch_demo_user(
             id: target.id,
             email: target.email,
             display_name: target.display_name,
+            color: target.color,
             created_at: target.created_at,
         },
         organization: OrganizationSummary {

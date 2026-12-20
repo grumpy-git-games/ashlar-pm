@@ -13,7 +13,7 @@ import {
 } from '@dnd-kit/core';
 import { sortableKeyboardCoordinates } from '@dnd-kit/sortable';
 import { FilterX } from 'lucide-react';
-import type { BoardStateResponse, Item } from '../types';
+import type { AccentColor, BoardStateResponse, Item } from '../types';
 import { KanbanCard } from './KanbanCard';
 import { KanbanColumn } from './KanbanColumn';
 
@@ -21,7 +21,9 @@ interface BoardViewProps {
   boardState: BoardStateResponse;
   allBoardItems: Item[];
   memberNameById: Map<string, string>;
+  memberColorById?: Map<string, AccentColor | null>;
   teamNameById: Map<string, string>;
+  teamColorById?: Map<string, AccentColor>;
   onMoveItem: (
     itemId: string,
     targetColumnId: string,
@@ -36,7 +38,9 @@ export function BoardView({
   boardState,
   allBoardItems,
   memberNameById,
+  memberColorById,
   teamNameById,
+  teamColorById,
   onMoveItem,
   onAddCard,
   onEditCard,
@@ -202,7 +206,9 @@ export function BoardView({
                 customFields={boardState.custom_fields ?? []}
                 itemTitleById={itemTitleById}
                 memberNameById={memberNameById}
+                memberColorById={memberColorById}
                 teamNameById={teamNameById}
+                teamColorById={teamColorById}
                 onAddCard={onAddCard}
                 onEditCard={onEditCard}
               />
@@ -227,9 +233,19 @@ export function BoardView({
                 ? memberNameById.get(activeItem.assignee_user_id)
                 : undefined
             }
+            assigneeColor={
+              activeItem.assignee_user_id
+                ? memberColorById?.get(activeItem.assignee_user_id)
+                : undefined
+            }
             teamName={
               activeItem.assignee_team_id
                 ? teamNameById.get(activeItem.assignee_team_id)
+                : undefined
+            }
+            teamColor={
+              activeItem.assignee_team_id
+                ? teamColorById?.get(activeItem.assignee_team_id)
                 : undefined
             }
             isOverlay

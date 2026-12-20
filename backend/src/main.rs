@@ -2,7 +2,7 @@ use std::{net::SocketAddr, time::Duration};
 
 use ashlar_pm::{
     auth::prune_expired_auth_records, config::AppConfig, create_app_with_state,
-    outbound::process_due_deliveries,
+    outbound::process_due_deliveries, routes::recurring_rules::process_due_recurring_rules,
 };
 use tokio::net::TcpListener;
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
@@ -42,6 +42,8 @@ async fn main() {
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut auth_prune_interval = tokio::time::interval(Duration::from_secs(900));
         auth_prune_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut recurring_interval = tokio::time::interval(Duration::from_secs(60));
+        recurring_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             tokio::select! {
                 _ = shutdown_rx.changed() => {
@@ -51,6 +53,17 @@ async fn main() {
                 _ = interval.tick() => {
                     if let Err(err) = process_due_deliveries(&worker_state).await {
                         tracing::error!(error = %err, "outbound delivery worker batch failed");
+                    }
+                }
+                _ = recurring_interval.tick() => {
+                    match process_due_recurring_rules(&worker_state).await {
+                        Ok(count) if count > 0 => {
+                            tracing::info!(processed = count, "processed due recurring task rules");
+                        }
+                        Ok(_) => {}
+                        Err(err) => {
+                            tracing::error!(error = %err, "recurring task worker batch failed");
+                        }
                     }
                 }
                 _ = auth_prune_interval.tick() => {

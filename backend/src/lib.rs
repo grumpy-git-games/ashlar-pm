@@ -345,6 +345,34 @@ pub fn build_router_with_static(state: AppState, static_dir: Option<&Path>) -> R
                 .post(routes::custom_fields::create_board_custom_field),
         )
         .route(
+            "/boards/{id}/card-templates",
+            get(routes::card_templates::list_card_templates)
+                .post(routes::card_templates::create_card_template),
+        )
+        .route(
+            "/card-templates/{id}",
+            patch(routes::card_templates::update_card_template)
+                .delete(routes::card_templates::delete_card_template),
+        )
+        .route(
+            "/card-templates/{id}/instantiate",
+            post(routes::card_templates::instantiate_card_template),
+        )
+        .route(
+            "/boards/{id}/recurring-rules",
+            get(routes::recurring_rules::list_recurring_rules)
+                .post(routes::recurring_rules::create_recurring_rule),
+        )
+        .route(
+            "/recurring-rules/{id}",
+            patch(routes::recurring_rules::update_recurring_rule)
+                .delete(routes::recurring_rules::delete_recurring_rule),
+        )
+        .route(
+            "/recurring-rules/{id}/run-now",
+            post(routes::recurring_rules::run_recurring_rule_now),
+        )
+        .route(
             "/custom-fields/{id}",
             patch(routes::custom_fields::update_custom_field)
                 .delete(routes::custom_fields::delete_custom_field),
@@ -370,6 +398,15 @@ pub fn build_router_with_static(state: AppState, static_dir: Option<&Path>) -> R
         .route(
             "/items/{id}/subtasks",
             get(routes::items::list_item_subtasks),
+        )
+        .route(
+            "/items/{id}/dependencies",
+            get(routes::dependencies::list_item_dependencies)
+                .post(routes::dependencies::add_item_dependency),
+        )
+        .route(
+            "/items/{id}/dependencies/{blocker_item_id}",
+            delete(routes::dependencies::remove_item_dependency),
         )
         .route(
             "/items/{id}/watchers",

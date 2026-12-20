@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react';
 import {
+  Ban,
   Calendar,
   CheckCircle2,
   ChevronDown,
@@ -10,7 +11,7 @@ import {
   Plus,
   User,
 } from 'lucide-react';
-import type { BoardStateResponse, Item, Priority } from '../types';
+import type { AccentColor, BoardStateResponse, Item, Priority } from '../types';
 import {
   addDaysLocal,
   formatLocalDateIso,
@@ -18,7 +19,11 @@ import {
   isLocalOverdue,
   startOfWeekSunday,
 } from '../utils/dateUtils';
-import { resolveItemTypeMeta } from '../utils/itemMeta';
+import {
+  getAccentBorderLeftClass,
+  getAccentDotClass,
+  resolveItemTypeMeta,
+} from '../utils/itemMeta';
 
 type CalendarMode = 'month' | 'week';
 
@@ -26,6 +31,7 @@ interface BoardCalendarViewProps {
   boardState: BoardStateResponse;
   allBoardItems: Item[];
   memberNameById: Map<string, string>;
+  memberColorById?: Map<string, AccentColor | null>;
   onAddCardWithDate: (dueDateIso: string) => void;
   onEditCard: (item: Item) => void;
   onResetFilters?: () => void;
@@ -55,6 +61,7 @@ export function BoardCalendarView({
   boardState,
   allBoardItems,
   memberNameById,
+  memberColorById,
   onAddCardWithDate,
   onEditCard,
   onResetFilters,
@@ -370,23 +377,28 @@ export function BoardCalendarView({
                           ? memberNameById.get(item.assignee_user_id)
                           : undefined;
 
-                        const pillStyle = isDone
-                          ? 'border-l-2 border-l-emerald-500 bg-emerald-50/70 dark:bg-emerald-950/35 text-slate-600 dark:text-slate-300'
-                          : overdue
-                            ? 'border-l-2 border-l-rose-500 bg-rose-50/80 dark:bg-rose-950/40 text-rose-950 dark:text-rose-100'
-                            : PRIORITY_CARD_ACCENT[item.priority];
+                        const pillStyle = item.color
+                          ? `border-l-4 ${getAccentBorderLeftClass(item.color)} bg-white dark:bg-[#1E242B] text-slate-900 dark:text-slate-100`
+                          : isDone
+                            ? 'border-l-2 border-l-emerald-500 bg-emerald-50/70 dark:bg-emerald-950/35 text-slate-600 dark:text-slate-300'
+                            : overdue
+                              ? 'border-l-2 border-l-rose-500 bg-rose-50/80 dark:bg-rose-950/40 text-rose-950 dark:text-rose-100'
+                              : PRIORITY_CARD_ACCENT[item.priority];
 
                         return (
                           <button
                             key={item.id}
                             type="button"
                             onClick={() => onEditCard(item)}
-                            title={`${item.title}${col ? ` · ${col.name}` : ''}${assignee ? ` · ${assignee}` : ''}`}
+                            title={`${item.title}${col ? ` · ${col.name}` : ''}${assignee ? ` · ${assignee}` : ''}${item.open_blocker_count > 0 ? ` · Blocked (${item.open_blocker_count})` : ''}`}
                             className={`block w-full rounded border border-slate-200/80 dark:border-slate-700/80 px-1.5 py-1 text-left text-[11px] leading-tight hover:border-[#C59B27]/80 dark:hover:border-[#D4AF37]/80 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#C59B27] ${pillStyle}`}
                           >
                             <div className="flex items-center gap-1 min-w-0">
                               {isDone && (
                                 <CheckCircle2 className="h-3 w-3 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                              )}
+                              {!isDone && item.open_blocker_count > 0 && (
+                                <Ban className="h-3 w-3 shrink-0 text-rose-600 dark:text-rose-400" />
                               )}
                               <span
                                 className={`truncate font-medium ${
@@ -402,7 +414,18 @@ export function BoardCalendarView({
                                   {col?.name ?? ''}
                                 </span>
                                 {assignee && (
-                                  <span className="truncate">{assignee}</span>
+                                  <span className="inline-flex items-center gap-1 truncate">
+                                    <span
+                                      className={`h-1.5 w-1.5 shrink-0 rounded-full ${getAccentDotClass(
+                                        item.assignee_user_id
+                                          ? memberColorById?.get(
+                                              item.assignee_user_id
+                                            )
+                                          : undefined
+                                      )}`}
+                                    />
+                                    <span className="truncate">{assignee}</span>
+                                  </span>
                                 )}
                               </div>
                             )}

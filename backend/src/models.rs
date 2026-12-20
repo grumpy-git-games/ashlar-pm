@@ -4,6 +4,30 @@ use serde_json::Value;
 use sqlx::FromRow;
 use uuid::Uuid;
 
+use crate::error::{AppError, AppResult};
+
+pub const VALID_ACCENT_COLORS: &[&str] = &[
+    "slate", "sky", "rose", "emerald", "amber", "brass", "indigo", "violet", "orange",
+];
+
+pub fn validate_accent_color(color: &str) -> AppResult<&str> {
+    if VALID_ACCENT_COLORS.contains(&color) {
+        Ok(color)
+    } else {
+        Err(AppError::BadRequest(format!(
+            "invalid color: must be one of {}",
+            VALID_ACCENT_COLORS.join(", ")
+        )))
+    }
+}
+
+pub fn validate_optional_accent_color(color: Option<&str>) -> AppResult<Option<String>> {
+    match color.map(str::trim).filter(|s| !s.is_empty()) {
+        None => Ok(None),
+        Some(c) => Ok(Some(validate_accent_color(c)?.to_string())),
+    }
+}
+
 pub fn deserialize_double_option<'de, T, D>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
 where
     T: Deserialize<'de>,
@@ -17,6 +41,7 @@ pub struct UserSummary {
     pub id: Uuid,
     pub email: String,
     pub display_name: String,
+    pub color: Option<String>,
     pub created_at: DateTime<Utc>,
 }
 
@@ -117,6 +142,7 @@ pub struct Item {
     pub deal_value_cents: Option<i64>,
     pub deal_contact: Option<String>,
     pub due_date: Option<NaiveDate>,
+    pub color: Option<String>,
     pub custom_fields: Value,
     pub position: i32,
     pub feedback_count: i32,
@@ -129,6 +155,10 @@ pub struct Item {
     pub subtask_total: i64,
     #[sqlx(default)]
     pub subtask_done: i64,
+    #[sqlx(default)]
+    pub open_blocker_count: i64,
+    #[sqlx(default)]
+    pub blocking_count: i64,
 }
 
 #[derive(Debug, Clone, Serialize, FromRow)]
@@ -180,6 +210,7 @@ pub struct OrgMember {
     pub email: String,
     pub display_name: String,
     pub role: String,
+    pub color: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, FromRow)]
@@ -216,6 +247,7 @@ pub struct Team {
     pub team_type: String,
     pub parent_team_id: Option<Uuid>,
     pub leader_user_id: Option<Uuid>,
+    pub color: String,
     pub created_at: DateTime<Utc>,
 }
 

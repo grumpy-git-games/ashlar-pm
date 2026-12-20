@@ -4,15 +4,16 @@ import {
   ArrowDown,
   ArrowUp,
   ArrowUpDown,
+  Ban,
   Calendar,
   CornerDownRight,
   FilterX,
   ListChecks,
   Plus,
-  User,
   Users,
 } from 'lucide-react';
 import type {
+  AccentColor,
   BoardCustomField,
   BoardStateResponse,
   Item,
@@ -20,7 +21,12 @@ import type {
   Sprint,
 } from '../types';
 import { formatShortUpdated, isLocalOverdue } from '../utils/dateUtils';
-import { resolveItemTypeMeta } from '../utils/itemMeta';
+import {
+  getAccentAvatarClass,
+  getAccentDotClass,
+  getUserInitials,
+  resolveItemTypeMeta,
+} from '../utils/itemMeta';
 
 type SortField =
   | 'title'
@@ -36,7 +42,9 @@ interface BoardTableViewProps {
   allBoardItems: Item[];
   sprints: Sprint[];
   memberNameById: Map<string, string>;
+  memberColorById?: Map<string, AccentColor | null>;
   teamNameById: Map<string, string>;
+  teamColorById?: Map<string, AccentColor>;
   onMoveItem: (
     itemId: string,
     targetColumnId: string,
@@ -78,7 +86,9 @@ export function BoardTableView({
   allBoardItems,
   sprints,
   memberNameById,
+  memberColorById,
   teamNameById,
+  teamColorById,
   onMoveItem,
   onAddCard,
   onEditCard,
@@ -178,6 +188,18 @@ export function BoardTableView({
 
   async function handleStatusChange(item: Item, nextColumnId: string) {
     if (!nextColumnId || nextColumnId === item.column_id) return;
+    const targetCol = columnById.get(nextColumnId);
+    if (
+      targetCol?.is_done_column &&
+      item.open_blocker_count > 0 &&
+      !window.confirm(
+        `This card still has ${item.open_blocker_count} open blocker${
+          item.open_blocker_count === 1 ? '' : 's'
+        }. Move to "${targetCol.name}" anyway?`
+      )
+    ) {
+      return;
+    }
     const targetCount = allBoardItems.filter(
       (i) => i.column_id === nextColumnId && i.id !== item.id
     ).length;
@@ -419,6 +441,15 @@ export function BoardTableView({
                               <TypeIcon className="h-2.5 w-2.5 shrink-0" />
                               <span>{typeInfo.label}</span>
                             </span>
+                            {item.open_blocker_count > 0 && (
+                              <span
+                                title={`${item.open_blocker_count} open blocker${item.open_blocker_count === 1 ? '' : 's'}`}
+                                className="inline-flex items-center gap-0.5 rounded-full border border-rose-200 bg-rose-50 px-1.5 py-0.5 text-[10px] font-semibold text-rose-700 shrink-0 dark:border-rose-800/70 dark:bg-rose-950/60 dark:text-rose-300"
+                              >
+                                <Ban className="h-2.5 w-2.5" />
+                                Blocked ({item.open_blocker_count})
+                              </span>
+                            )}
                             {item.subtask_total > 0 && (
                               <span
                                 title={`${item.subtask_done} of ${item.subtask_total} linked subtasks done`}
@@ -450,9 +481,17 @@ export function BoardTableView({
                           <button
                             type="button"
                             onClick={() => onEditCard(item)}
-                            className="text-left text-xs sm:text-sm font-medium text-slate-900 dark:text-slate-100 hover:text-[#8c6b12] dark:hover:text-[#D4AF37] transition-colors line-clamp-2 focus:outline-none focus-visible:underline"
+                            className="flex items-start gap-1.5 text-left text-xs sm:text-sm font-medium text-slate-900 dark:text-slate-100 hover:text-[#8c6b12] dark:hover:text-[#D4AF37] transition-colors focus:outline-none focus-visible:underline"
                           >
-                            {item.title}
+                            {item.color && (
+                              <span
+                                className={`mt-1.5 h-2 w-2 shrink-0 rounded-full ${getAccentDotClass(item.color)}`}
+                                aria-hidden="true"
+                              />
+                            )}
+                            <span className="line-clamp-2 break-words">
+                              {item.title}
+                            </span>
                           </button>
                         </div>
                       </td>
@@ -494,14 +533,31 @@ export function BoardTableView({
                         {assigneeName || teamName ? (
                           <div className="flex flex-wrap items-center gap-1">
                             {assigneeName && (
-                              <span className="inline-flex max-w-[160px] items-center gap-1 rounded-full border border-slate-200 dark:border-slate-700 bg-[#F8F9FA] dark:bg-[#1E242B] px-2 py-0.5 text-[11px] font-medium text-slate-700 dark:text-slate-200">
-                                <User className="h-2.5 w-2.5 shrink-0 text-slate-400" />
+                              <span className="inline-flex max-w-[160px] items-center gap-1 rounded-full border border-slate-200 dark:border-slate-700 bg-[#F8F9FA] dark:bg-[#1E242B] pl-0.5 pr-2 py-0.5 text-[11px] font-medium text-slate-700 dark:text-slate-200">
+                                <span
+                                  className={`inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full text-[8px] font-bold ${getAccentAvatarClass(
+                                    item.assignee_user_id
+                                      ? memberColorById?.get(
+                                          item.assignee_user_id
+                                        )
+                                      : undefined
+                                  )}`}
+                                >
+                                  {getUserInitials(assigneeName)}
+                                </span>
                                 <span className="truncate">{assigneeName}</span>
                               </span>
                             )}
                             {teamName && (
                               <span className="inline-flex max-w-[160px] items-center gap-1 rounded-full border border-slate-200 dark:border-slate-700 bg-[#F8F9FA] dark:bg-[#1E242B] px-2 py-0.5 text-[11px] font-medium text-slate-600 dark:text-slate-300">
-                                <Users className="h-2.5 w-2.5 shrink-0 text-[#C59B27] dark:text-[#D4AF37]" />
+                                <span
+                                  className={`h-2 w-2 shrink-0 rounded-full ${getAccentDotClass(
+                                    item.assignee_team_id
+                                      ? teamColorById?.get(item.assignee_team_id)
+                                      : undefined
+                                  )}`}
+                                />
+                                <Users className="h-2.5 w-2.5 shrink-0 text-slate-400" />
                                 <span className="truncate">{teamName}</span>
                               </span>
                             )}

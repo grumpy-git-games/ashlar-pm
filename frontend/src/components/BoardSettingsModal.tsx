@@ -40,6 +40,7 @@ import { canUserManageBoard } from '../utils/itemMeta';
 import { formatBytes } from '../utils/safeMarkdown';
 import { ConfirmAction } from './ConfirmAction';
 import { ModalCloseButton, ModalShell } from './ModalShell';
+import { BoardAutomationPanel } from './BoardAutomationPanel';
 import { OutboundWebhooksPanel } from './OutboundWebhooksPanel';
 import { useToast } from './ToastProvider';
 
@@ -62,6 +63,7 @@ interface BoardSettingsModalProps {
   onBoardUpdated: () => Promise<void>;
   onSelfLockout?: () => Promise<void>;
   onClose: () => void;
+  onTemplatesChanged?: () => void;
 }
 
 export function BoardSettingsModal({
@@ -81,6 +83,7 @@ export function BoardSettingsModal({
   onBoardUpdated,
   onSelfLockout,
   onClose,
+  onTemplatesChanged,
 }: BoardSettingsModalProps) {
   const { pushToast } = useToast();
   const isOrgAdmin = userRole === 'owner' || userRole === 'admin';
@@ -128,7 +131,9 @@ export function BoardSettingsModal({
   const [error, setError] = useState<string | null>(null);
 
   // Settings tab + Communication Audit Log state
-  const [activeTab, setActiveTab] = useState<'general' | 'webhooks' | 'audit'>(
+  const [activeTab, setActiveTab] = useState<
+    'general' | 'automation' | 'webhooks' | 'audit'
+  >(
     'general'
   );
   const [auditFilter, setAuditFilter] = useState<
@@ -681,6 +686,17 @@ export function BoardSettingsModal({
             </button>
             <button
               type="button"
+              onClick={() => setActiveTab('automation')}
+              className={`flex-1 inline-flex items-center justify-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
+                activeTab === 'automation'
+                  ? 'bg-[#F8F9FA] dark:bg-[#2A323D] text-slate-900 dark:text-slate-100 shadow-sm'
+                  : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+              }`}
+            >
+              Automation
+            </button>
+            <button
+              type="button"
               onClick={() => setActiveTab('webhooks')}
               className={`flex-1 inline-flex items-center justify-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
                 activeTab === 'webhooks'
@@ -727,7 +743,18 @@ export function BoardSettingsModal({
 
       {/* Scrollable Body */}
       <div className="flex-1 overflow-y-auto p-5 sm:p-6 space-y-6">
-        {activeTab === 'webhooks' && canManageBoard ? (
+        {activeTab === 'automation' && canManageBoard ? (
+          <BoardAutomationPanel
+            boardId={board.id}
+            columns={columns}
+            itemTypes={orgItemTypes}
+            members={members}
+            teams={teams}
+            onBoardChanged={onBoardUpdated}
+            onTemplatesChanged={onTemplatesChanged}
+            onToast={(title) => pushToast({ title, tone: 'success' })}
+          />
+        ) : activeTab === 'webhooks' && canManageBoard ? (
           <OutboundWebhooksPanel scope="board" board={board} />
         ) : activeTab === 'audit' && canManageBoard ? (
           <div className="space-y-4">

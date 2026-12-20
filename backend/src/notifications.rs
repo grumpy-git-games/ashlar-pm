@@ -5,7 +5,7 @@ use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
 use crate::{
-    communication::ensure_item_watcher_tx,
+    communication::{ensure_item_watcher_tx, load_board_accessible_user_ids_tx},
     error::AppResult,
     events::emit_org_event_tx,
     outbound::{build_action_url, enqueue_smtp_email_tx, EmailMessage},
@@ -305,21 +305,28 @@ pub async fn handle_assignment_transition_tx(
                 .await?;
 
                 if let Some(leader_id) = leader_user_id {
-                    let event = NotificationEvent {
-                        organization_id: tr.organization_id,
-                        recipient_user_id: leader_id,
-                        event_type: "team.task_unassigned".to_string(),
-                        item_id: Some(tr.item_id),
-                        team_id: Some(team_id),
-                        title: format!("Unassigned task in {team_name}"),
-                        body: Some(format!(
-                            "\"{}\" needs an assignee in {team_name}.",
-                            tr.item_title
-                        )),
-                        payload,
-                        dedupe_unread_by_item_team: true,
-                    };
-                    sink.dispatch_in_tx(tx, &event).await?;
+                    // Confidential HR board safety: only notify the team leader if they actually
+                    // have access to this board (prevents leaking restricted card titles).
+                    let accessible =
+                        load_board_accessible_user_ids_tx(tx, tr.organization_id, tr.board_id)
+                            .await?;
+                    if accessible.contains(&leader_id) {
+                        let event = NotificationEvent {
+                            organization_id: tr.organization_id,
+                            recipient_user_id: leader_id,
+                            event_type: "team.task_unassigned".to_string(),
+                            item_id: Some(tr.item_id),
+                            team_id: Some(team_id),
+                            title: format!("Unassigned task in {team_name}"),
+                            body: Some(format!(
+                                "\"{}\" needs an assignee in {team_name}.",
+                                tr.item_title
+                            )),
+                            payload,
+                            dedupe_unread_by_item_team: true,
+                        };
+                        sink.dispatch_in_tx(tx, &event).await?;
+                    }
                 }
             }
         }
