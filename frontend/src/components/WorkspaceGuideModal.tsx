@@ -47,7 +47,7 @@ const ROLE_CARDS: Array<{
       'bg-[#C59B27]/20 text-[#8c6b12] dark:bg-[#D4AF37]/20 dark:text-[#D4AF37]',
     summary: 'Full workspace authority, recovery access, and ownership control.',
     capabilities: [
-      'Promote or demote admins and transfer ownership',
+      'Promote or demote admins, transfer ownership, and permanently delete cards',
       'Retains recovery access to confidential restricted boards (such as HR)',
       'Create/revoke invite links, teams, webhooks, custom columns & intake tokens',
     ],
@@ -59,6 +59,7 @@ const ROLE_CARDS: Array<{
     summary: 'Day-to-day workspace and org-visible board administration.',
     capabilities: [
       'Generate copyable invite links, manage teams, card types & org-wide webhooks',
+      'Permanently delete cards on boards they can access',
       'Cannot view, modify, or self-add to confidential restricted boards (e.g., HR) unless explicitly granted access as a team or named member',
       'Configure columns, custom fields, and intake tokens on boards they can access',
     ],
@@ -70,7 +71,7 @@ const ROLE_CARDS: Array<{
       'bg-slate-200 text-slate-700 dark:bg-slate-700 dark:text-slate-200',
     summary: 'Focused contributor across boards, sprints, and triage.',
     capabilities: [
-      'Create, move, assign, archive, comment, and post board discussion notes',
+      'Create, move, assign, archive, comment, and post board discussion notes (permanent deletion is restricted to Owners, Admins, and assigned Team Leaders)',
       'Triage player/customer feedback and claim team tasks',
       'Export Markdown release notes and customize notification channels',
     ],
@@ -85,6 +86,7 @@ const ROLE_CARDS: Array<{
     capabilities: [
       'Manage roster membership and co-managers within their own department/team',
       'Autonomously manage confidential restricted boards owned by their team (columns, fields, board webhooks, & audit log)',
+      'Permanently delete cards assigned to their team',
       'Receives calm in-app alerts when unassigned cards enter their team queue',
     ],
   },
@@ -256,8 +258,9 @@ export function WorkspaceGuideModal({
               </div>
               <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
                 Keep raw playtest or customer reports out of your Kanban columns
-                until triaged. Promote reports to cards or collate duplicates
-                onto an existing card to surface demand (
+                inside the unified <strong>Inbox</strong>. Promote reports to
+                cards or collate duplicates onto an existing card to surface
+                demand (
                 <code className="font-mono text-[11px]">×4 reports</code>).
               </p>
             </div>
@@ -281,9 +284,9 @@ export function WorkspaceGuideModal({
               </div>
               <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
                 Assign a card to a Team without picking a person yet—it
-                automatically enters that team&apos;s Triage Queue and notifies
-                the Team Leader. Claim or assign a teammate in one click to
-                auto-clear the alert.
+                automatically enters that team&apos;s queue in the unified{' '}
+                <strong>Inbox</strong> and notifies the Team Leader. Claim or
+                assign a teammate in one click to auto-clear the alert.
               </p>
             </div>
 
@@ -293,9 +296,12 @@ export function WorkspaceGuideModal({
                 3. Track Sprints &amp; Burndown
               </span>
               <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
-                Add story points to tasks/bugs and attach them to an active
-                sprint. Dragging cards into or out of any Done column atomically
-                recalculates today&apos;s burndown snapshot (ideal vs. actual).
+                Switch between <strong>Kanban</strong>, <strong>Table</strong>,
+                and <strong>Calendar</strong> views, link blockers/dependencies,
+                and track story points against active sprints with automatic
+                burndown snapshots. Use <strong>Templates</strong> &amp;{' '}
+                <strong>Recurring Tasks</strong> in Board Settings to automate
+                routine work.
               </p>
             </div>
 
@@ -317,8 +323,17 @@ export function WorkspaceGuideModal({
                 </button>
               </div>
               <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
-                Click any card to comment, inspect linked player feedback, or
-                archive. Press{' '}
+                Click any card for a quick summary lightbox (or open{' '}
+                <strong>Edit</strong> for subtasks, links, discussion &amp;
+                files). Press{' '}
+                <kbd className="rounded bg-slate-200 dark:bg-[#2A323D] px-1 font-mono text-[10px]">
+                  ⌘K
+                </kbd>{' '}
+                /{' '}
+                <kbd className="rounded bg-slate-200 dark:bg-[#2A323D] px-1 font-mono text-[10px]">
+                  Ctrl+K
+                </kbd>{' '}
+                for Global Search &amp; My Work,{' '}
                 <kbd className="rounded bg-slate-200 dark:bg-[#2A323D] px-1 font-mono text-[10px]">
                   /
                 </kbd>{' '}
@@ -326,8 +341,7 @@ export function WorkspaceGuideModal({
                 <kbd className="rounded bg-slate-200 dark:bg-[#2A323D] px-1 font-mono text-[10px]">
                   N
                 </kbd>{' '}
-                to create a card, and export grouped Markdown Release Notes per
-                build.
+                to create a card, and export Release Notes per build.
               </p>
             </div>
           </div>
@@ -372,6 +386,10 @@ export function WorkspaceGuideModal({
       <div className="flex items-center justify-between border-t border-slate-200 dark:border-slate-700 bg-[#F8F9FA] dark:bg-[#232A33] px-6 py-3">
         <span className="text-[11px] text-slate-500 dark:text-slate-400">
           Shortcuts:{' '}
+          <kbd className="rounded bg-slate-200 dark:bg-[#1E242B] px-1.5 py-0.5 font-mono text-[10px]">
+            ⌘K / Ctrl+K
+          </kbd>{' '}
+          Global Search ·{' '}
           <kbd className="rounded bg-slate-200 dark:bg-[#1E242B] px-1.5 py-0.5 font-mono text-[10px]">
             N
           </kbd>{' '}
