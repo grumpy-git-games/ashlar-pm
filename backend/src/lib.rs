@@ -359,6 +359,20 @@ pub fn build_router_with_static(state: AppState, static_dir: Option<&Path>) -> R
             post(routes::card_templates::instantiate_card_template),
         )
         .route(
+            "/boards/{id}/recurring-rules",
+            get(routes::recurring_rules::list_recurring_rules)
+                .post(routes::recurring_rules::create_recurring_rule),
+        )
+        .route(
+            "/recurring-rules/{id}",
+            patch(routes::recurring_rules::update_recurring_rule)
+                .delete(routes::recurring_rules::delete_recurring_rule),
+        )
+        .route(
+            "/recurring-rules/{id}/run-now",
+            post(routes::recurring_rules::run_recurring_rule_now),
+        )
+        .route(
             "/custom-fields/{id}",
             patch(routes::custom_fields::update_custom_field)
                 .delete(routes::custom_fields::delete_custom_field),

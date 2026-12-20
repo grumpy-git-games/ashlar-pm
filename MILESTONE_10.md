@@ -13,7 +13,7 @@ Ensure `main` includes the UI/UX polish merge (`d915c05`), then create branch `f
   - Build shared transactional `instantiate_card_template_tx` helper creating the parent card + preset subtasks, validating `item_type` and restricted-board assignee clearance, and firing standard assignment notifications/auto-watch.
   - Add integration tests covering CRUD RBAC (`ensure_board_access` vs `ensure_board_manage_access`), preset subtask creation, restricted HR board assignee safety, and cross-tenant isolation.
 
-- [ ] **Slice 3: Recurring Tasks API & Idempotent Background Worker**
+- [x] **Slice 3: Recurring Tasks API & Idempotent Background Worker**
   - Implement `advance_next_run_date` (`daily`, `weekly`, `monthly` with month-end clamping) + unit tests.
   - Implement `GET/POST /api/v1/boards/:id/recurring-rules`, `PATCH/DELETE /api/v1/recurring-rules/:id`, and `POST /api/v1/recurring-rules/:id/run-now`.
   - Implement `process_due_recurring_rules` (`FOR UPDATE SKIP LOCKED`, advancing `next_run_date` strictly past `CURRENT_DATE` to avoid catch-up bursts, gracefully clearing stale/revoked assignees) and wire it into `backend/src/main.rs`'s existing Tokio worker loop (`60s` interval).

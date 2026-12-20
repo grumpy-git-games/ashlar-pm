@@ -19,6 +19,7 @@ pub mod my_work;
 pub mod notifications;
 pub mod orgs;
 pub mod outbound;
+pub mod recurring_rules;
 pub mod search;
 pub mod sprints;
 pub mod teams;
